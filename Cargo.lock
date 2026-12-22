@@ -2225,7 +2225,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vigie-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bollard",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "vigie-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rpassword",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "vigie-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rustls",
@@ -2272,7 +2272,7 @@ dependencies = [
 
 [[package]]
 name = "vigie-hub"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "argon2",

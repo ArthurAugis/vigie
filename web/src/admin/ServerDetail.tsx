@@ -3,6 +3,7 @@ import { api, errorMessage, nodePath, type MetricPoint, type Node } from "../api
 import { ago, bytes, load, percent, rate, ratio } from "../format";
 import { Button, Meter, Notice, Skeleton, Status } from "../ui";
 import { Chart, RANGES, type Range } from "./Chart";
+import { navigate } from "./route";
 import { ConfirmButton, ServiceList } from "./Services";
 import type { ServiceView } from "./store";
 
@@ -21,7 +22,7 @@ export function ServerDetail({ node, services, reload }: Props) {
   const remove = async () => {
     try {
       await api("DELETE", nodePath(node.id));
-      location.hash = "#/";
+      navigate("/admin");
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -32,7 +33,7 @@ export function ServerDetail({ node, services, reload }: Props) {
     <>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <a href="#/" className="text-sm text-ink-2 underline underline-offset-4 hover:text-ink">
+          <a href="/admin" className="text-sm text-ink-2 underline underline-offset-4 hover:text-ink">
             All servers
           </a>
           <h1 className="mt-2 break-words text-2xl">{node.name}</h1>
@@ -190,7 +191,14 @@ function History({ node }: { node: string }) {
       </div>
       {error && <Notice tone="critical">{error}</Notice>}
       {!data ? (
-        !error && <Skeleton rows={3} />
+        !error && (
+          // Same height as the charts, so that nothing moves when they arrive.
+          <div className="grid gap-4 lg:grid-cols-2">
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} rows={1} height="h-58" />
+            ))}
+          </div>
+        )
       ) : data.points.length === 0 ? (
         <p className="text-sm text-ink-2">No measurements in this period.</p>
       ) : asTable ? (

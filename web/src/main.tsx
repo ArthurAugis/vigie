@@ -4,7 +4,7 @@ import "./index.css";
 
 // Visitors of the public page do not download the administration panel.
 const Page =
-  location.pathname === "/admin"
+  /^\/admin(\/|$)/.test(location.pathname)
     ? lazy(() => import("./admin/Admin"))
     : lazy(() => import("./Public"));
 

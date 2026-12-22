@@ -136,11 +136,12 @@ export function Notice({ tone, children }: { tone: "critical" | "good" | "warnin
   );
 }
 
-export function Skeleton({ rows }: { rows: number }) {
+/** Only becomes visible if loading takes a while: a brief flash is worse than nothing. */
+export function Skeleton({ rows, height = "h-16" }: { rows: number; height?: string }) {
   return (
-    <div role="status" aria-label="Loading" className="space-y-3">
+    <div role="status" aria-label="Loading" className="appear-late space-y-3">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="h-16 animate-pulse rounded-lg bg-raised" />
+        <div key={i} className={`${height} animate-pulse rounded-lg bg-raised`} />
       ))}
     </div>
   );

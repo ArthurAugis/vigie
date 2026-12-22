@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { api } from "../api";
 import { Button, Logo, Notice, Skeleton } from "../ui";
 import { Errors } from "./Errors";
 import { Login } from "./Login";
+import { useRoute } from "./route";
 import { ServerDetail } from "./ServerDetail";
 import { Servers } from "./Servers";
 import { Services } from "./Services";
@@ -10,25 +11,11 @@ import { Settings } from "./Settings";
 import { serviceViews, useOverview } from "./store";
 
 const TABS = [
-  ["", "Servers"],
-  ["services", "Services"],
-  ["errors", "Errors"],
-  ["settings", "Settings"],
+  ["/admin", "Servers"],
+  ["/admin/services", "Services"],
+  ["/admin/errors", "Errors"],
+  ["/admin/settings", "Settings"],
 ] as const;
-
-function useRoute(): string[] {
-  const read = () => location.hash.replace(/^#\/?/, "");
-  const [route, setRoute] = useState(read);
-  useEffect(() => {
-    const update = () => {
-      setRoute(read());
-      scrollTo(0, 0);
-    };
-    addEventListener("hashchange", update);
-    return () => removeEventListener("hashchange", update);
-  }, []);
-  return route.split("/");
-}
 
 export default function Admin() {
   const { overview, error, signedOut, connected, reload } = useOverview();
@@ -40,6 +27,15 @@ export default function Admin() {
 
   if (signedOut) return <Login onSuccess={reload} />;
 
+  // Nothing else on screen yet: the login form may be what comes next.
+  if (!overview && !error) {
+    return (
+      <main className="mx-auto max-w-6xl px-4 py-24 sm:px-6">
+        <Skeleton rows={5} />
+      </main>
+    );
+  }
+
   const logout = async () => {
     await api("POST", "/api/auth/logout").catch(() => undefined);
     location.reload();
@@ -47,10 +43,10 @@ export default function Admin() {
 
   let content;
   if (!overview) {
-    content = error ? <Button onClick={reload}>Retry</Button> : <Skeleton rows={5} />;
+    content = <Button onClick={reload}>Retry</Button>;
   } else {
     const services = serviceViews(overview);
-    const node = page === "server" ? overview.nodes.find((n) => n.id === decodeURIComponent(id)) : undefined;
+    const node = page === "servers" ? overview.nodes.find((n) => n.id === decodeURIComponent(id)) : undefined;
     if (node) {
       content = (
         <ServerDetail
@@ -65,30 +61,30 @@ export default function Admin() {
     else if (page === "settings") content = <Settings overview={overview} reload={reload} />;
     else content = <Servers overview={overview} services={services} />;
   }
-  const tab = page === "server" ? "" : page;
+  const tab = TABS.find(([path]) => path === `/admin/${page}`)?.[0] ?? "/admin";
 
   return (
     <div className="min-h-dvh">
       <header className="border-b border-line bg-surface">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 px-4 sm:px-6">
-          <a href="#/" className="py-3">
+          <a href="/admin" className="py-3">
             <Logo />
           </a>
           <nav aria-label="Sections" className="order-last -mx-4 flex w-screen overflow-x-auto px-2 sm:order-none sm:mx-0 sm:w-auto sm:px-0">
             {TABS.map(([path, label]) => (
               <a
                 key={path}
-                href={`#/${path}`}
+                href={path}
                 aria-current={tab === path ? "page" : undefined}
-                className="border-b-2 border-transparent px-3 py-3.5 text-sm text-ink-2 hover:text-ink aria-[current]:border-accent aria-[current]:font-medium aria-[current]:text-ink"
+                className="border-b-2 border-transparent px-3 py-3.5 text-sm text-ink-2 hover:text-ink aria-[current]:border-accent aria-[current]:text-ink"
               >
                 {label}
               </a>
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-4 text-sm">
-            <span className="hidden text-ink-2 sm:inline" role="status">
-              {connected ? "Live" : "Connecting…"}
+            <span role="status" className="text-ink-2">
+              {!connected && <span className="appear-late">Reconnecting…</span>}
             </span>
             <button type="button" onClick={logout} className="py-3 text-ink-2 hover:text-ink">
               Log out

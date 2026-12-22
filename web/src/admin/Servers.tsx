@@ -67,7 +67,7 @@ function NodeRow({ node, services }: { node: Node; services: ServiceView[] }) {
   return (
     <li>
       <a
-        href={`#/server/${encodeURIComponent(node.id)}`}
+        href={`/admin/servers/${encodeURIComponent(node.id)}`}
         className="grid items-center gap-x-6 gap-y-4 p-4 hover:bg-raised/50 md:grid-cols-[minmax(0,1.3fr)_minmax(0,2.4fr)_9rem]"
       >
         <div className="flex min-w-0 items-start justify-between gap-4 md:block">

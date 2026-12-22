@@ -59,6 +59,10 @@
 }
 
 @layer base {
+  html {
+    /* The page keeps its width whether or not it scrolls. */
+    scrollbar-gutter: stable;
+  }
   body {
     background: var(--plane);
     color: var(--ink);
@@ -98,9 +102,19 @@
   }
 }
 
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.appear-late {
+  animation: appear 150ms 600ms backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
-    animation: none !important;
+    animation-duration: 0s !important;
     transition: none !important;
   }
 }

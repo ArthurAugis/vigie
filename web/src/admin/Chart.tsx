@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { MetricPoint } from "../api";
 
 /** `step`: interval between two points, set by the hub. */
@@ -63,7 +63,9 @@ export function Chart({ title, points, range, now, series, format, max }: Props)
   const [width, setWidth] = useState(0);
   const [selected, setSelected] = useState<number>();
 
-  useEffect(() => {
+  // Before the first paint: the chart never shows up empty.
+  useLayoutEffect(() => {
+    setWidth(container.current!.clientWidth);
     const observer = new ResizeObserver(([entry]) => setWidth(entry?.contentRect.width ?? 0));
     observer.observe(container.current!);
     return () => observer.disconnect();
