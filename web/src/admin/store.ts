@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  api,
   ApiError,
+  api,
   errorMessage,
   type HttpResult,
   type LiveEvent,
@@ -137,8 +137,8 @@ export function serviceViews(overview: Overview): ServiceView[] {
     if (node.status !== "offline") online.add(node.id);
     const system = node.latest?.system;
     if (system) hosts.set(node.id, { cores: system.cpu_per_core.length, ram: system.ram_total });
-    node.latest?.services.forEach((s) => live.set(managedId(node.id, s), s));
-    node.latest?.http_results.forEach((h) => http.set(httpId(node.id, h.name), h));
+    for (const s of node.latest?.services ?? []) live.set(managedId(node.id, s), s);
+    for (const h of node.latest?.http_results ?? []) http.set(httpId(node.id, h.name), h);
   }
   return overview.services.map((service) => {
     const managed = live.get(service.id);

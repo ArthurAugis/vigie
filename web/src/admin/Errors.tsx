@@ -7,8 +7,7 @@ export function Errors({ errors }: { errors: NodeError[] }) {
       <h1 className="text-lg">Recent errors</h1>
       {errors.length === 0 ? (
         <p className="max-w-prose text-sm text-ink-2">
-          No error received since the hub started. New lines from PM2 error logs appear here
-          live.
+          No error received since the hub started. New lines from PM2 error logs appear here live.
         </p>
       ) : (
         <ul className="divide-y divide-line rounded-lg border border-line bg-surface">

@@ -69,6 +69,7 @@ fn default_expected_status() -> Option<u16> {
     Some(200)
 }
 
+#[must_use]
 pub fn default_check_interval() -> u64 {
     30
 }
@@ -90,6 +91,7 @@ fn from_toml<T: DeserializeOwned>(raw: &str) -> Result<T> {
 }
 
 /// `:` separates the fields of service identifiers on the hub.
+#[must_use]
 pub fn is_valid_node_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64

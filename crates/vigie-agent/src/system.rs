@@ -60,7 +60,7 @@ impl Collector {
 
         Ok(SystemMetrics {
             cpu_percent: self.system.global_cpu_usage(),
-            cpu_per_core: self.system.cpus().iter().map(|cpu| cpu.usage()).collect(),
+            cpu_per_core: self.system.cpus().iter().map(sysinfo::Cpu::usage).collect(),
             load_avg,
             ram_used: self.system.used_memory(),
             ram_total: self.system.total_memory(),

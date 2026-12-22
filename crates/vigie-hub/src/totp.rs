@@ -1,5 +1,7 @@
 //! One-time codes (RFC 6238): SHA-1, 6 digits, 30 seconds.
 
+use std::fmt::Write;
+
 use aws_lc_rs::hmac;
 use subtle::ConstantTimeEq;
 
@@ -23,7 +25,11 @@ pub fn generate_key() -> Result<Vec<u8>, getrandom::Error> {
 }
 
 pub fn hex(key: &[u8]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
+    key.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 pub fn base32(key: &[u8]) -> String {

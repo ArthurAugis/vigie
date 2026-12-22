@@ -30,7 +30,7 @@ use tracing::warn;
 use crate::{Hub, api::ApiError, lock, random_id, totp, unix_now, users};
 
 const COOKIE_NAME: &str = "vigie_session";
-const SESSION_TTL: Duration = Duration::from_secs(7 * 86_400);
+const SESSION_TTL: Duration = Duration::from_hours(168);
 const LOGIN_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 const FAILURE_DELAY: Duration = Duration::from_millis(250);
 

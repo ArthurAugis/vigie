@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { api } from "../api";
 import { Button, Logo, Notice, Skeleton } from "../ui";
 import { Errors } from "./Errors";
@@ -6,8 +6,8 @@ import { Login } from "./Login";
 import { useRoute } from "./route";
 import { ServerDetail } from "./ServerDetail";
 import { Servers } from "./Servers";
-import { Services } from "./Services";
-import { Settings } from "./Settings";
+import { Services } from "./services/Services";
+import { Settings } from "./settings/Settings";
 import { serviceViews, useOverview } from "./store";
 
 const TABS = [
@@ -41,7 +41,7 @@ export default function Admin() {
     location.reload();
   };
 
-  let content;
+  let content: ReactNode;
   if (!overview) {
     content = <Button onClick={reload}>Retry</Button>;
   } else {
@@ -74,7 +74,10 @@ export default function Admin() {
           <a href="/admin" className="py-3">
             <Logo />
           </a>
-          <nav aria-label="Sections" className="order-last -mx-4 flex w-screen overflow-x-auto px-2 sm:order-none sm:mx-0 sm:w-auto sm:px-0">
+          <nav
+            aria-label="Sections"
+            className="order-last -mx-4 flex w-screen overflow-x-auto px-2 sm:order-none sm:mx-0 sm:w-auto sm:px-0"
+          >
             {TABS.map(([path, label]) => (
               <a
                 key={path}

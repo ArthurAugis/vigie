@@ -523,12 +523,11 @@ async fn deliver(webhook: &Url, tls: &Arc<rustls::ClientConfig>, notification: &
         let Err(e) = post(webhook, tls, notification).await else {
             return;
         };
-        match delay {
-            Some(delay) => {
-                warn!("Discord: {e:#}, retrying in {delay} s");
-                tokio::time::sleep(Duration::from_secs(delay)).await;
-            }
-            None => error!("Discord: {e:#}, notification dropped"),
+        if let Some(delay) = delay {
+            warn!("Discord: {e:#}, retrying in {delay} s");
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        } else {
+            error!("Discord: {e:#}, notification dropped");
         }
     }
 }

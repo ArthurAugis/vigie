@@ -33,9 +33,9 @@ use crate::probe::{self, Probes};
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// Without incoming traffic for this long, the connection is considered dead.
-const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+const SILENCE_LIMIT: Duration = Duration::from_mins(1);
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_BACKOFF: Duration = Duration::from_mins(1);
 
 type Services = [watch::Receiver<Vec<ManagedService>>; 2];
 

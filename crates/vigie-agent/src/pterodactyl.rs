@@ -11,7 +11,7 @@ use url::Url;
 use vigie_common::http;
 
 const WINGS_CONFIG: &str = "/etc/pterodactyl/config.yml";
-const REFRESH: Duration = Duration::from_secs(300);
+const REFRESH: Duration = Duration::from_mins(5);
 const PER_PAGE: usize = 20;
 const MAX_PAGES: usize = 100;
 

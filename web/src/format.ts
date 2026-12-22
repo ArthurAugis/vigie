@@ -1,5 +1,4 @@
-const number = (digits: number) =>
-  new Intl.NumberFormat("en-GB", { maximumFractionDigits: digits });
+const number = (digits: number) => new Intl.NumberFormat("en-GB", { maximumFractionDigits: digits });
 const integer = number(0);
 const decimal = number(1);
 const precise = number(2);

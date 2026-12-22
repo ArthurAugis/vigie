@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": { "includes": ["src/**", "*.ts", "*.json", "*.jsonc", "!package-lock.json"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 120 },
+  "css": { "parser": { "tailwindDirectives": true } },
+  "linter": {
+    "rules": {
+      "a11y": {
+        // The login page has a single purpose: typing right away.
+        "noAutofocus": "off",
+        // `Field` receives its control as a child, which the rule cannot see.
+        "noLabelWithoutControl": "off",
+        // Charts and scrollable tables are browsed with the arrow keys.
+        "noNoninteractiveTabindex": "off",
+        // <meter> and <fieldset> cannot be styled consistently across browsers.
+        "useSemanticElements": "off"
+      },
+      "complexity": {
+        // Needed to honour "reduce motion" everywhere.
+        "noImportantStyles": "off"
+      },
+      "style": { "noNonNullAssertion": "off" },
+      "suspicious": {
+        // Only used for lists that are never reordered.
+        "noArrayIndexKey": "off"
+      }
+    }
+  }
+}

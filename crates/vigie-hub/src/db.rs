@@ -34,7 +34,7 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
     Ok(db)
 }
 
-/// The database contains the 2FA keys: readable by its owner only. SQLite reuses these
+/// The database contains the 2FA keys: readable by its owner only. `SQLite` reuses these
 /// permissions for its `-wal` and `-shm` files.
 fn create_private(path: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();

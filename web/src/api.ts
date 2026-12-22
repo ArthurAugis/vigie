@@ -172,11 +172,7 @@ export async function api<T = void>(method: string, path: string, body?: unknown
   }
   const data = await response.json().catch(() => undefined);
   if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      data?.error ?? `Error ${response.status}`,
-      data?.totp_required === true,
-    );
+    throw new ApiError(response.status, data?.error ?? `Error ${response.status}`, data?.totp_required === true);
   }
   return data as T;
 }

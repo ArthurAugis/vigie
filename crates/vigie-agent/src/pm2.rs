@@ -75,9 +75,9 @@ pub async fn run(
         if last_state.as_ref() != Some(&state) {
             for line in &state {
                 if line.ends_with("detected") {
-                    info!("PM2 {line}")
+                    info!("PM2 {line}");
                 } else {
-                    warn!("PM2 {line}")
+                    warn!("PM2 {line}");
                 }
             }
             last_state = Some(state);

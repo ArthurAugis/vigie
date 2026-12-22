@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from "react";
 import type { MetricPoint } from "../api";
 
 /** `step`: interval between two points, set by the hub. */
@@ -74,8 +74,7 @@ export function Chart({ title, points, range, now, series, format, max }: Props)
   const { seconds, step } = RANGES.find((r) => r.id === range)!;
   const start = now - seconds;
   const top = max || niceMax(Math.max(1, ...points.flatMap((p) => series.map((s) => s.value(p)))));
-  const x = (ts: number) =>
-    LEFT + ((Math.min(now, Math.max(start, ts)) - start) / seconds) * (width - LEFT - RIGHT);
+  const x = (ts: number) => LEFT + ((Math.min(now, Math.max(start, ts)) - start) / seconds) * (width - LEFT - RIGHT);
   const y = (value: number) => TOP + (1 - Math.min(1, value / top)) * (HEIGHT - TOP - BOTTOM);
 
   // An agent outage stays a gap in the line.
@@ -133,7 +132,7 @@ export function Chart({ title, points, range, now, series, format, max }: Props)
               ? `${new Date(point.ts * 1000).toLocaleString("en-GB")}: ${summary(point)}`
               : `${title}, latest value: ${last ? summary(last) : "none"}. Use the arrow keys to browse.`
           }
-          className="block touch-pan-y"
+          className="block cursor-crosshair touch-pan-y"
           onPointerMove={locate}
           onPointerDown={locate}
           onPointerLeave={() => setSelected(undefined)}
@@ -145,7 +144,13 @@ export function Chart({ title, points, range, now, series, format, max }: Props)
               {[0, top / 2, top].map((value) => (
                 <g key={value}>
                   <line x1={LEFT} x2={width - RIGHT} y1={y(value)} y2={y(value)} stroke="var(--line)" />
-                  <text x={LEFT - 8} y={y(value)} dy="0.32em" textAnchor="end" className="fill-ink-2 text-[11px] tabular-nums">
+                  <text
+                    x={LEFT - 8}
+                    y={y(value)}
+                    dy="0.32em"
+                    textAnchor="end"
+                    className="fill-ink-2 text-[11px] tabular-nums"
+                  >
                     {format(value)}
                   </text>
                 </g>
@@ -153,21 +158,41 @@ export function Chart({ title, points, range, now, series, format, max }: Props)
               {timeTicks(range, start, now, width < 420)
                 .filter((t) => x(t) > LEFT + 16 && x(t) < width - RIGHT - 16)
                 .map((t) => (
-                  <text key={t} x={x(t)} y={HEIGHT - 6} textAnchor="middle" className="fill-ink-2 text-[11px] tabular-nums">
+                  <text
+                    key={t}
+                    x={x(t)}
+                    y={HEIGHT - 6}
+                    textAnchor="middle"
+                    className="fill-ink-2 text-[11px] tabular-nums"
+                  >
                     {range === "7d"
                       ? new Date(t * 1000).toLocaleDateString("en-GB", { weekday: "short", day: "numeric" })
                       : new Date(t * 1000).toLocaleTimeString("en-GB", clock)}
                   </text>
                 ))}
-              {point && (
-                <line x1={x(point.ts)} x2={x(point.ts)} y1={TOP} y2={HEIGHT - BOTTOM} stroke="var(--ink-2)" />
-              )}
+              {point && <line x1={x(point.ts)} x2={x(point.ts)} y1={TOP} y2={HEIGHT - BOTTOM} stroke="var(--ink-2)" />}
               {series.map((s) => (
-                <path key={s.name} d={line(s)} fill="none" stroke={s.color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+                <path
+                  key={s.name}
+                  d={line(s)}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
               ))}
               {point &&
                 series.map((s) => (
-                  <circle key={s.name} cx={x(point.ts)} cy={y(s.value(point))} r={4} fill={s.color} stroke="var(--surface)" strokeWidth={2} />
+                  <circle
+                    key={s.name}
+                    cx={x(point.ts)}
+                    cy={y(s.value(point))}
+                    r={4}
+                    fill={s.color}
+                    stroke="var(--surface)"
+                    strokeWidth={2}
+                  />
                 ))}
             </>
           )}

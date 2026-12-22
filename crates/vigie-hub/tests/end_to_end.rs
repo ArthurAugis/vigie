@@ -10,9 +10,10 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc,
+    task::JoinHandle,
 };
 use tokio_tungstenite::{
-    connect_async,
+    MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error, client::IntoClientRequest},
 };
 use vigie_common::config::{AgentConfig, HubConfig};
@@ -43,6 +44,10 @@ impl Client {
             head.to_owned(),
             serde_json::from_str(body).unwrap_or_default(),
         )
+    }
+
+    async fn status(&self, method: &str, path: &str, body: &str) -> u16 {
+        self.send(method, path, body).await.0
     }
 
     async fn get(&self, path: &str) -> Value {
@@ -121,27 +126,55 @@ fn totp(secret: &str, offset: i64) -> String {
     format!("{:06}", value % 1_000_000)
 }
 
+fn login_body(user: &str, password: &str) -> String {
+    format!(r#"{{"username":"{user}","password":"{password}"}}"#)
+}
+
 #[tokio::test]
 async fn full_stack() {
+    let (discord, mut notifications) = fake_discord().await;
+    let hub = start_hub().await;
+    let mut client = Client {
+        hub,
+        cookie: String::new(),
+    };
+    admin_area_is_closed(&client).await;
+    log_in(&mut client).await;
+    settings(&client, discord).await;
+
+    // Live stream, opened before the agent arrives.
+    let events = open_events(&client).await;
+    let agent = start_agent(hub);
+    agent_reports(&client, events).await;
+    public_page(&client).await;
+    websites(&client).await;
+    alerts(&client, &mut notifications, agent).await;
+    maintenance(&client).await;
+    two_factor(&client).await;
+    accounts(&client).await;
+
+    assert_eq!(client.status("POST", "/api/auth/logout", "").await, 204);
+    assert_eq!(client.status("GET", "/api/admin/overview", "").await, 401);
+}
+
+async fn start_hub() -> SocketAddr {
     let dir = std::env::temp_dir().join(format!("vigie-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let hash = vigie_hub::hash_password(PASSWORD).unwrap();
-    let (discord, mut notifications) = fake_discord().await;
     let mut config = HubConfig::parse(&format!(
         "[hub]\nagent_token = \"{TOKEN}\"\nadmin_user = \"admin\"\nadmin_password_hash = \"{hash}\"\n[alerts]\ngrace_sec = 1\nram_percent = 100\ndisk_percent = 100\ncpu_percent = 100"
     ))
     .unwrap();
     config.database = dir.join("vigie.db");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hub = listener.local_addr().unwrap();
+    let address = listener.local_addr().unwrap();
     tokio::spawn(vigie_hub::serve(config, listener));
+    address
+}
 
-    // Without a session, the whole admin area is closed.
-    let mut client = Client {
-        hub,
-        cookie: String::new(),
-    };
+/// Without a session, the whole admin area is closed.
+async fn admin_area_is_closed(client: &Client) {
     for (method, path) in [
         ("GET", "/api/admin/overview"),
         ("GET", "/api/admin/nodes/x/metrics?range=1h"),
@@ -162,35 +195,32 @@ async fn full_stack() {
         ("POST", "/api/admin/totp/disable"),
         ("GET", "/ws/admin"),
     ] {
-        assert_eq!(client.send(method, path, "{}").await.0, 401, "{path}");
+        assert_eq!(client.status(method, path, "{}").await, 401, "{path}");
     }
-    let mut bad_agent = format!("ws://{hub}/ws/agent")
+    let mut bad_agent = format!("ws://{}/ws/agent", client.hub)
         .into_client_request()
         .unwrap();
     bad_agent
         .headers_mut()
         .insert("authorization", "Bearer 0123456789abcdeX".parse().unwrap());
     assert!(matches!(connect_async(bad_agent).await, Err(Error::Http(r)) if r.status() == 401));
+}
 
-    // Login.
-    let login =
-        |user: &str, password: &str| format!(r#"{{"username":"{user}","password":"{password}"}}"#);
+async fn log_in(client: &mut Client) {
     assert_eq!(
         client
-            .send("POST", "/api/auth/login", &login("admin", "wrong"))
-            .await
-            .0,
+            .status("POST", "/api/auth/login", &login_body("admin", "wrong"))
+            .await,
         401
     );
     assert_eq!(
         client
-            .send("POST", "/api/auth/login", &login("other", PASSWORD))
-            .await
-            .0,
+            .status("POST", "/api/auth/login", &login_body("other", PASSWORD))
+            .await,
         401
     );
     let (status, headers, _) = client
-        .send("POST", "/api/auth/login", &login("admin", PASSWORD))
+        .send("POST", "/api/auth/login", &login_body("admin", PASSWORD))
         .await;
     assert_eq!(status, 204);
     let set_cookie = headers
@@ -199,11 +229,13 @@ async fn full_stack() {
         .unwrap();
     assert!(set_cookie.contains("HttpOnly; Secure; SameSite=Strict"));
     client.cookie = set_cookie.split(';').next().unwrap().to_owned();
+}
 
-    // Settings changed from the panel, the webhook being a secret.
+/// Settings changed from the panel, the webhook being a secret.
+async fn settings(client: &Client, discord: SocketAddr) {
     let settings = "/api/admin/settings";
     assert_eq!(
-        client.send("POST", "/api/admin/alerts/test", "").await.0,
+        client.status("POST", "/api/admin/alerts/test", "").await,
         502
     );
     for bad in [
@@ -213,26 +245,31 @@ async fn full_stack() {
         r#"{"grace_sec":3601}"#,
         r#"{"retention_days":0}"#,
     ] {
-        assert_eq!(client.send("PUT", settings, bad).await.0, 422, "{bad}");
+        assert_eq!(client.status("PUT", settings, bad).await, 422, "{bad}");
     }
     let hook = format!(r#"{{"discord_webhook":"http://{discord}/hook","retention_days":30}}"#);
-    assert_eq!(client.send("PUT", settings, &hook).await.0, 204);
+    assert_eq!(client.status("PUT", settings, &hook).await, 204);
     let overview = client.get("/api/admin/overview").await;
     assert_eq!(overview["settings"]["webhook_set"], true);
     assert_eq!(overview["settings"]["retention_days"], 30);
     assert_eq!(overview["settings"]["grace_sec"], 1);
     assert!(!overview.to_string().contains("/hook"));
     assert_eq!(client.get("/api/admin/agent-token").await["token"], TOKEN);
+}
 
-    // Live stream, opened before the agent arrives.
-    let mut request = format!("ws://{hub}/ws/admin")
+type Events = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn open_events(client: &Client) -> Events {
+    let mut request = format!("ws://{}/ws/admin", client.hub)
         .into_client_request()
         .unwrap();
     request
         .headers_mut()
         .insert("cookie", client.cookie.parse().unwrap());
-    let (mut events, _) = connect_async(request).await.unwrap();
+    connect_async(request).await.unwrap().0
+}
 
+fn start_agent(hub: SocketAddr) -> JoinHandle<anyhow::Result<()>> {
     let agent = AgentConfig::parse(&format!(
         r#"
 [agent]
@@ -253,8 +290,10 @@ url = "tcp://127.0.0.1:1"
 "#
     ))
     .unwrap();
-    let agent = tokio::spawn(vigie_agent::run(agent));
+    tokio::spawn(vigie_agent::run(agent))
+}
 
+async fn agent_reports(client: &Client, mut events: Events) {
     let overview = client
         .overview_until(|o| {
             o["services"].as_array().unwrap().len() == 2 && o["nodes"][0]["status"] == "degraded"
@@ -283,20 +322,20 @@ url = "tcp://127.0.0.1:1"
     assert!(points[0]["ram_total_bytes"].as_u64().unwrap() > 0);
     assert_eq!(
         client
-            .send("GET", "/api/admin/nodes/srv/metrics?range=1y", "")
-            .await
-            .0,
+            .status("GET", "/api/admin/nodes/srv/metrics?range=1y", "")
+            .await,
         400
     );
     assert_eq!(
         client
-            .send("GET", "/api/admin/nodes/none/metrics?range=1h", "")
-            .await
-            .0,
+            .status("GET", "/api/admin/nodes/none/metrics?range=1h", "")
+            .await,
         404
     );
+}
 
-    // Nothing is public by default.
+/// Nothing is public by default.
+async fn public_page(client: &Client) {
     let public = client.get("/api/public/status").await;
     assert_eq!(
         (
@@ -307,12 +346,11 @@ url = "tcp://127.0.0.1:1"
     );
     let site = "/api/admin/services/srv%3Ahttp%3ASite%20a%2Fb";
     let update = r#"{"is_public":true,"public_label":"Showcase site"}"#;
-    assert_eq!(client.send("PATCH", site, update).await.0, 204);
+    assert_eq!(client.status("PATCH", site, update).await, 204);
     assert_eq!(
         client
-            .send("PATCH", "/api/admin/services/none", update)
-            .await
-            .0,
+            .status("PATCH", "/api/admin/services/none", update)
+            .await,
         404
     );
     let public = client.get("/api/public/status").await;
@@ -323,36 +361,36 @@ url = "tcp://127.0.0.1:1"
     let action = r#"{"action":"restart"}"#;
     assert_eq!(
         client
-            .send("POST", &format!("{site}/action"), action)
-            .await
-            .0,
+            .status("POST", &format!("{site}/action"), action)
+            .await,
         400
     );
     assert_eq!(
         client
-            .send("POST", &format!("{site}/action"), r#"{"action":"exec"}"#)
-            .await
-            .0,
+            .status("POST", &format!("{site}/action"), r#"{"action":"exec"}"#)
+            .await,
         422
     );
     assert_eq!(
         client
-            .send("POST", "/api/admin/services/srv:pm2:x/action", action)
-            .await
-            .0,
+            .status("POST", "/api/admin/services/srv:pm2:x/action", action)
+            .await,
         404
     );
+}
 
-    // Website added from the panel: probed by the agent, then forgotten for good.
+/// Website added from the panel: probed by the agent, then forgotten for good.
+async fn websites(client: &Client) {
+    let hub = client.hub;
     let website = format!(r#"{{"node_id":"srv","url":"http://{hub}/api/public/status?a=1"}}"#);
     let websites = "/api/admin/websites";
-    assert_eq!(client.send("POST", websites, &website).await.0, 201);
-    assert_eq!(client.send("POST", websites, &website).await.0, 409);
+    assert_eq!(client.status("POST", websites, &website).await, 201);
+    assert_eq!(client.status("POST", websites, &website).await, 409);
     for (body, status) in [
         (r#"{"node_id":"none","url":"example.com"}"#, 404),
         (r#"{"node_id":"srv","url":"file:///etc/passwd"}"#, 422),
     ] {
-        assert_eq!(client.send("POST", websites, body).await.0, status);
+        assert_eq!(client.status("POST", websites, body).await, status);
     }
     let id = format!("srv:http:{hub}/api/public/status");
     let find = |o: &Value| {
@@ -365,10 +403,10 @@ url = "tcp://127.0.0.1:1"
     assert_eq!(find(&overview).unwrap()["is_removable"], true);
     assert_eq!(overview["services"][1]["is_removable"], false);
     let path = |id: &str| format!("{websites}/{}", id.replace(':', "%3A").replace('/', "%2F"));
-    assert_eq!(client.send("DELETE", &path(&id), "").await.0, 204);
-    assert_eq!(client.send("DELETE", &path(&id), "").await.0, 404);
+    assert_eq!(client.status("DELETE", &path(&id), "").await, 204);
+    assert_eq!(client.status("DELETE", &path(&id), "").await, 404);
     assert_eq!(
-        client.send("DELETE", &path("srv:http:dead"), "").await.0,
+        client.status("DELETE", &path("srv:http:dead"), "").await,
         404
     );
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -376,8 +414,14 @@ url = "tcp://127.0.0.1:1"
     assert!(find(&overview).is_none());
     let checks = &overview["nodes"][0]["latest"]["http_results"];
     assert_eq!(checks.as_array().unwrap().len(), 2);
+}
 
-    // Alert on the failing probe, then loss of the agent.
+/// Alert on the failing probe, loss of the agent, then deletion of the retired server.
+async fn alerts(
+    client: &Client,
+    notifications: &mut mpsc::UnboundedReceiver<String>,
+    agent: JoinHandle<anyhow::Result<()>>,
+) {
     assert_eq!(
         notifications.recv().await.unwrap(),
         "dead (srv): Unavailable"
@@ -385,11 +429,11 @@ url = "tcp://127.0.0.1:1"
     let incidents = client.get("/api/admin/overview").await["incidents"].clone();
     assert_eq!(incidents[0]["service_id"], "srv:http:dead");
     assert_eq!(
-        client.send("DELETE", "/api/admin/nodes/srv", "").await.0,
+        client.status("DELETE", "/api/admin/nodes/srv", "").await,
         409
     );
     assert_eq!(
-        client.send("POST", "/api/admin/alerts/test", "").await.0,
+        client.status("POST", "/api/admin/alerts/test", "").await,
         204
     );
     assert_eq!(notifications.recv().await.unwrap(), "Vigie: test message");
@@ -408,20 +452,21 @@ url = "tcp://127.0.0.1:1"
 
     // Deletion of the retired server.
     assert_eq!(
-        client.send("DELETE", "/api/admin/nodes/srv", "").await.0,
+        client.status("DELETE", "/api/admin/nodes/srv", "").await,
         204
     );
     let overview = client.get("/api/admin/overview").await;
     for list in ["nodes", "services", "incidents"] {
         assert!(overview[list].as_array().unwrap().is_empty(), "{list}");
     }
+}
 
+async fn maintenance(client: &Client) {
     let maintenance = r#"{"message":" Update tonight "}"#;
     assert_eq!(
         client
-            .send("PUT", "/api/admin/maintenance", maintenance)
-            .await
-            .0,
+            .status("PUT", "/api/admin/maintenance", maintenance)
+            .await,
         204
     );
     assert_eq!(
@@ -430,14 +475,14 @@ url = "tcp://127.0.0.1:1"
     );
     assert_eq!(
         client
-            .send("PUT", "/api/admin/maintenance", r#"{"message":""}"#)
-            .await
-            .0,
+            .status("PUT", "/api/admin/maintenance", r#"{"message":""}"#)
+            .await,
         204
     );
     assert!(client.get("/api/public/status").await["maintenance"].is_null());
+}
 
-    // Two-factor authentication.
+async fn two_factor(client: &Client) {
     // Away from a period change, so that the offsets stay exact.
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -452,56 +497,54 @@ url = "tcp://127.0.0.1:1"
     let code = |offset| format!(r#"{{"code":"{}"}}"#, totp(secret, offset));
     assert_eq!(
         client
-            .send("POST", "/api/admin/totp/enable", r#"{"code":"abc"}"#)
-            .await
-            .0,
+            .status("POST", "/api/admin/totp/enable", r#"{"code":"abc"}"#)
+            .await,
         422
     );
     assert_eq!(
         client
-            .send("POST", "/api/admin/totp/enable", &code(-1))
-            .await
-            .0,
+            .status("POST", "/api/admin/totp/enable", &code(-1))
+            .await,
         204
     );
     let (status, _, body) = client
-        .send("POST", "/api/auth/login", &login("admin", PASSWORD))
+        .send("POST", "/api/auth/login", &login_body("admin", PASSWORD))
         .await;
     assert_eq!((status, &body["totp_required"]), (401, &true.into()));
     let with_code = |offset| {
-        login("admin", PASSWORD).replace('}', &format!(r#","code":"{}"}}"#, totp(secret, offset)))
+        login_body("admin", PASSWORD)
+            .replace('}', &format!(r#","code":"{}"}}"#, totp(secret, offset)))
     };
     assert_eq!(
         client
-            .send("POST", "/api/auth/login", &with_code(-1))
-            .await
-            .0,
+            .status("POST", "/api/auth/login", &with_code(-1))
+            .await,
         401,
         "replayed code"
     );
     assert_eq!(
         client
-            .send("POST", "/api/auth/login", &with_code(0))
-            .await
-            .0,
+            .status("POST", "/api/auth/login", &with_code(0))
+            .await,
         204
     );
     assert_eq!(
         client
-            .send("POST", "/api/admin/totp/disable", &code(1))
-            .await
-            .0,
+            .status("POST", "/api/admin/totp/disable", &code(1))
+            .await,
         204
     );
     assert_eq!(
         client
-            .send("POST", "/api/auth/login", &login("admin", PASSWORD))
-            .await
-            .0,
+            .status("POST", "/api/auth/login", &login_body("admin", PASSWORD))
+            .await,
         204
     );
+}
 
-    // Accounts: every change requires the current password.
+/// Every change requires the current password.
+async fn accounts(client: &Client) {
+    let hub = client.hub;
     let users = "/api/admin/users";
     let new_user = |name: &str, password: &str, current: &str| {
         format!(r#"{{"username":"{name}","password":"{password}","current_password":"{current}"}}"#)
@@ -514,7 +557,7 @@ url = "tcp://127.0.0.1:1"
         (new_user("ADMIN", second, PASSWORD), 409),
         (new_user("bob", second, PASSWORD), 201),
     ] {
-        assert_eq!(client.send("POST", users, &body).await.0, status, "{body}");
+        assert_eq!(client.status("POST", users, &body).await, status, "{body}");
     }
     let account = |name: &str, new: &str, current: &str| {
         format!(r#"{{"username":"{name}","new_password":{new},"current_password":"{current}"}}"#)
@@ -532,11 +575,11 @@ url = "tcp://127.0.0.1:1"
     assert_eq!(overview["users"][0]["id"], overview["user_id"]);
     assert!(!overview["users"].to_string().contains("argon2"));
     let own = format!("{users}/{}", overview["user_id"]);
-    assert_eq!(client.send("DELETE", &own, "").await.0, 409);
+    assert_eq!(client.status("DELETE", &own, "").await, 409);
 
     let sign_in = async |name: &str, password: &str| {
         let sent = client
-            .send("POST", "/api/auth/login", &login(name, password))
+            .send("POST", "/api/auth/login", &login_body(name, password))
             .await;
         let cookie = sent.1.lines().find_map(|l| l.strip_prefix("set-cookie: "));
         let cookie = cookie.map(|c| c.split(';').next().unwrap().to_owned());
@@ -561,10 +604,7 @@ url = "tcp://127.0.0.1:1"
     closed(elsewhere.send("GET", "/api/admin/overview", "").await);
     let bob_path = format!("{users}/{}", overview["users"][1]["id"]);
     bob.get("/api/admin/overview").await;
-    assert_eq!(client.send("DELETE", &bob_path, "").await.0, 204);
+    assert_eq!(client.status("DELETE", &bob_path, "").await, 204);
     closed(bob.send("GET", "/api/admin/overview", "").await);
     assert_eq!(sign_in("bob", second).await.0, 401);
-
-    assert_eq!(client.send("POST", "/api/auth/logout", "").await.0, 204);
-    assert_eq!(client.send("GET", "/api/admin/overview", "").await.0, 401);
 }

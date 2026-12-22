@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, type PublicStatus } from "./api";
 import { ago, uptime } from "./format";
 import { Button, Notice, Skeleton, Status, StatusIcon } from "./ui";
@@ -15,20 +15,20 @@ export default function Public() {
   const [data, setData] = useState<PublicStatus>();
   const [error, setError] = useState<string>();
 
-  const load = () =>
-    api<PublicStatus>("GET", "/api/public/status").then(
-      (status) => {
-        setData(status);
-        setError(undefined);
-      },
-      (e) => setError(errorMessage(e)),
-    );
+  const load = useCallback(async () => {
+    try {
+      setData(await api<PublicStatus>("GET", "/api/public/status"));
+      setError(undefined);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
 
   useEffect(() => {
     void load();
     const timer = setInterval(load, REFRESH_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [load]);
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-3xl flex-col px-4 py-8 sm:px-6 sm:py-14">
@@ -61,8 +61,7 @@ function Content({ data }: { data: PublicStatus }) {
         <h1 className="text-3xl">Service status</h1>
         {data.maintenance && <Maintenance message={data.maintenance} />}
         <p className="max-w-prose text-ink-2">
-          No service is published yet. The administrator chooses which services are visible
-          here from the dashboard.
+          No service is published yet. The administrator chooses which services are visible here from the dashboard.
         </p>
       </>
     );

@@ -56,7 +56,7 @@ use vigie_common::{
     protocol::{ErrorLog, HttpResult, HubCommand, ManagedService, SystemMetrics},
 };
 
-const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
+const PURGE_INTERVAL: Duration = Duration::from_hours(1);
 const MAX_RECENT_ERRORS: usize = 200;
 
 struct Hub {
@@ -228,5 +228,5 @@ fn unix_now() -> i64 {
 fn random_id() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(totp::hex(&bytes))
 }

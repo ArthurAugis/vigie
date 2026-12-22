@@ -89,6 +89,7 @@ pub enum ServiceStatus {
 }
 
 impl ServiceKind {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Docker => "docker",
@@ -97,6 +98,7 @@ impl ServiceKind {
         }
     }
 
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         [Self::Docker, Self::Pterodactyl, Self::Pm2]
             .into_iter()
@@ -105,6 +107,7 @@ impl ServiceKind {
 }
 
 impl ServiceStatus {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",

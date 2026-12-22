@@ -32,7 +32,7 @@ use crate::{
 const MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The agent sends a ping every 20 s, whatever its collection rate.
-const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+const SILENCE_LIMIT: Duration = Duration::from_mins(1);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const NODE_REFRESH: Duration = Duration::from_secs(30);
 /// Beyond this, a service missing from the readings is considered stopped.

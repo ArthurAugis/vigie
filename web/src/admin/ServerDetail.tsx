@@ -1,32 +1,27 @@
 import { useEffect, useState } from "react";
-import { api, errorMessage, nodePath, type MetricPoint, type Node } from "../api";
+import { api, errorMessage, type MetricPoint, type Node, nodePath } from "../api";
 import { ago, bytes, load, percent, rate, ratio } from "../format";
 import { Button, ConfirmButton, Meter, Notice, Skeleton, Status } from "../ui";
 import { Chart, RANGES, type Range } from "./Chart";
 import { navigate } from "./route";
-import { ServiceGroups } from "./Services";
+import { ServiceGroups } from "./services/ServiceGroups";
 import type { ServiceView } from "./store";
+import { type Reload, useRequest } from "./useRequest";
 
 const REFRESH_MS = { "1h": 10_000, "24h": 60_000, "7d": 300_000 };
 
 interface Props {
   node: Node;
   services: ServiceView[];
-  reload: () => Promise<void>;
+  reload: Reload;
 }
 
 export function ServerDetail({ node, services, reload }: Props) {
   const system = node.latest?.system;
-  const [error, setError] = useState<string>();
+  const { busy, notice, run } = useRequest(reload);
 
   const remove = async () => {
-    try {
-      await api("DELETE", nodePath(node.id));
-      navigate("/admin");
-      await reload();
-    } catch (e) {
-      setError(errorMessage(e));
-    }
+    if (await run(() => api("DELETE", nodePath(node.id)))) navigate("/admin");
   };
 
   return (
@@ -43,9 +38,7 @@ export function ServerDetail({ node, services, reload }: Props) {
         </div>
         <div className="space-y-2 text-right">
           <Status state={node.status} />
-          {node.status === "offline" && (
-            <p className="text-sm text-ink-2">Last seen {ago(node.last_seen_at)}</p>
-          )}
+          {node.status === "offline" && <p className="text-sm text-ink-2">Last seen {ago(node.last_seen_at)}</p>}
         </div>
       </div>
 
@@ -101,11 +94,10 @@ export function ServerDetail({ node, services, reload }: Props) {
         <section className="space-y-3 border-t border-line pt-6">
           <h2 className="text-lg">Delete this server</h2>
           <p className="max-w-prose text-sm text-ink-2">
-            Permanently erases its history, services and incidents. If its agent
-            reconnects, it will reappear empty.
+            Permanently erases its history, services and incidents. If its agent reconnects, it will reappear empty.
           </p>
-          {error && <Notice tone="critical">{error}</Notice>}
-          <ConfirmButton label="Delete" confirm="Confirm deletion" onConfirm={remove} />
+          {notice}
+          <ConfirmButton label="Delete" confirm="Confirm deletion" disabled={busy} onConfirm={() => void remove()} />
         </section>
       )}
     </>
