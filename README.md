@@ -28,7 +28,7 @@ curl -fsSL https://github.com/ArthurAugis/vigie/releases/latest/download/install
 
 The panel shows this command with the key already filled in, under **Servers**, **Add a server**. Without it, the script asks for the `agent_token` value from the hub's `/etc/vigie/hub.toml`. Docker, PM2 and Pterodactyl are detected automatically.
 
-On a Wings node, the agent reads the panel address and token from `/etc/pterodactyl/config.yml` to ask the panel for the server names. The token is sent to that panel only, never to the hub. To turn Pterodactyl detection off, set `pterodactyl = false` under `[autodiscover]` in `agent.toml`.
+On a Wings node, the agent reads the panel address and token from `/etc/pterodactyl/config.yml` to ask the panel for the server names. The token is sent to that panel only, never to the hub. Containers the panel does not know, left behind by deleted servers, are hidden; a new server appears within 5 minutes. To turn Pterodactyl detection off, set `pterodactyl = false` under `[autodiscover]` in `agent.toml`.
 
 ## Add a website
 

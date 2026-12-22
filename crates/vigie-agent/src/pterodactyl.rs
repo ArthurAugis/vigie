@@ -39,7 +39,8 @@ struct Meta {
     name: String,
 }
 
-pub async fn run(tx: watch::Sender<Names>) -> Result<()> {
+/// Sends `None` until the panel has answered once.
+pub async fn run(tx: watch::Sender<Option<Names>>) -> Result<()> {
     let mut available = None;
     loop {
         // Without Wings on this machine, there is nothing to ask and nothing to report.
@@ -54,7 +55,7 @@ pub async fn run(tx: watch::Sender<Names>) -> Result<()> {
             }
             // On failure, the names already known stay valid.
             if let Ok(names) = result {
-                tx.send_replace(names);
+                tx.send_replace(Some(names));
             }
         }
         tokio::time::sleep(REFRESH).await;

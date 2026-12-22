@@ -31,7 +31,7 @@ type CpuCounters = HashMap<String, (u64, u64)>;
 pub async fn run(
     tx: watch::Sender<Vec<ManagedService>>,
     discover: Autodiscover,
-    names: watch::Receiver<Names>,
+    names: watch::Receiver<Option<Names>>,
     interval: Duration,
 ) -> Result<()> {
     let mut previous = CpuCounters::new();
@@ -52,13 +52,8 @@ pub async fn run(
         let services = match result {
             Ok((mut services, counters)) => {
                 previous = counters;
-                let names = names.borrow();
-                for service in &mut services {
-                    if service.kind == ServiceKind::Pterodactyl
-                        && let Some(name) = names.get(&service.id)
-                    {
-                        service.name.clone_from(name);
-                    }
+                if let Some(names) = names.borrow().as_ref() {
+                    apply_names(&mut services, names);
                 }
                 services
             }
@@ -67,6 +62,21 @@ pub async fn run(
         tx.send_replace(services);
         tokio::time::sleep(interval).await;
     }
+}
+
+/// Drops the containers unknown to the panel: Wings leaves some behind when a server is
+/// deleted or transferred.
+fn apply_names(services: &mut Vec<ManagedService>, names: &Names) {
+    services.retain_mut(|service| {
+        if service.kind != ServiceKind::Pterodactyl {
+            return true;
+        }
+        let name = names.get(&service.id);
+        if let Some(name) = name {
+            service.name.clone_from(name);
+        }
+        name.is_some()
+    });
 }
 
 async fn collect(
@@ -276,6 +286,31 @@ mod tests {
         assert_eq!(status(&exited(137, false)), ServiceStatus::Stopped);
         assert_eq!(status(&exited(137, true)), ServiceStatus::Errored);
         assert_eq!(status(&exited(1, false)), ServiceStatus::Errored);
+    }
+
+    #[test]
+    fn containers_unknown_to_the_panel_are_dropped() {
+        let service = |kind, id: &str| ManagedService {
+            kind,
+            id: id.to_owned(),
+            name: id.to_owned(),
+            status: ServiceStatus::Errored,
+            cpu: 0.0,
+            ram: 0,
+            ram_limit: None,
+            restarts: 0,
+            uptime_sec: None,
+            oom_killed: false,
+        };
+        let mut services = vec![
+            service(ServiceKind::Pterodactyl, "known"),
+            service(ServiceKind::Pterodactyl, "deleted"),
+            service(ServiceKind::Docker, "nginx"),
+        ];
+        let names = Names::from([("known".to_owned(), "Survival".to_owned())]);
+        apply_names(&mut services, &names);
+        let left: Vec<_> = services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(left, ["Survival", "nginx"]);
     }
 
     #[test]

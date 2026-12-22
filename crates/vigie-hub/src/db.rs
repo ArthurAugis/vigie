@@ -210,6 +210,26 @@ pub async fn upsert_service(
     Ok(())
 }
 
+/// Deletes a service and its incidents, unless the administrator has configured it.
+/// To be called in a transaction.
+pub async fn delete_unconfigured(db: &mut SqliteConnection, id: &str) -> sqlx::Result<()> {
+    // Otherwise `ON DELETE SET NULL` would turn them into incidents of the whole node.
+    sqlx::query(
+        "DELETE FROM incidents WHERE service_id = (SELECT id FROM monitored_services
+             WHERE id = ? AND is_public = 0 AND public_label IS NULL)",
+    )
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "DELETE FROM monitored_services WHERE id = ? AND is_public = 0 AND public_label IS NULL",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Deletes measurements older than `cutoff`, as well as services gone since
 /// then and never configured. Returns the number of measurements deleted.
 pub async fn purge(db: &SqlitePool, cutoff: i64, reported: &HashSet<String>) -> sqlx::Result<u64> {
@@ -231,15 +251,7 @@ pub async fn purge(db: &SqlitePool, cutoff: i64, reported: &HashSet<String>) -> 
     .await?;
     for id in stale.iter().filter(|id| !reported.contains(*id)) {
         let mut tx = db.begin().await?;
-        // Otherwise `ON DELETE SET NULL` would turn them into incidents of the whole node.
-        sqlx::query("DELETE FROM incidents WHERE service_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM monitored_services WHERE id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        delete_unconfigured(&mut tx, id).await?;
         tx.commit().await?;
     }
     sqlx::query("PRAGMA incremental_vacuum").execute(db).await?;
@@ -283,6 +295,10 @@ pub mod tests {
                 .await
                 .unwrap();
         }
+
+        let mut tx = db.begin().await.unwrap();
+        delete_unconfigured(&mut tx, "public").await.unwrap();
+        tx.commit().await.unwrap();
 
         let reported = HashSet::from(["reported".to_owned()]);
         assert_eq!(purge(&db, 50, &reported).await.unwrap(), 2);

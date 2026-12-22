@@ -259,6 +259,7 @@ impl<'a> Session<'a> {
     async fn persist(&mut self, telemetry: &Telemetry, status: &'static str) -> sqlx::Result<()> {
         let now = Instant::now();
         let mut changed = Vec::new();
+        let mut gone = Vec::new();
         for row in db::service_rows(self.node, telemetry) {
             match self.known.get_mut(&row.id) {
                 Some((known, seen)) if *known == row => *seen = now,
@@ -266,10 +267,14 @@ impl<'a> Session<'a> {
             }
         }
         for (row, seen) in self.known.values() {
-            if now.duration_since(*seen) > SERVICE_GRACE
-                && row.status != "stopped"
-                && !changed.iter().any(|c| c.id == row.id)
-            {
+            if now.duration_since(*seen) <= SERVICE_GRACE {
+                continue;
+            }
+            // Never named by the panel: what remains of a deleted game server.
+            if row.kind == "pterodactyl" && row.id.ends_with(&format!(":{}", row.name)) {
+                gone.push(row.id.clone());
+            }
+            if row.status != "stopped" && !changed.iter().any(|c| c.id == row.id) {
                 changed.push(ServiceRow {
                     status: "stopped".to_owned(),
                     ..row.clone()
@@ -284,6 +289,9 @@ impl<'a> Session<'a> {
         for row in &changed {
             db::upsert_service(&mut tx, self.node, row).await?;
         }
+        for id in &gone {
+            db::delete_unconfigured(&mut tx, id).await?;
+        }
         if refresh_node {
             db::set_node_status(&mut tx, self.node, status).await?;
         }
@@ -292,6 +300,9 @@ impl<'a> Session<'a> {
         // Only after the commit: a failed write will be retried on the next reading.
         self.known
             .extend(changed.into_iter().map(|row| (row.id.clone(), (row, now))));
+        for id in &gone {
+            self.known.remove(id);
+        }
         if refresh_node {
             self.status = status;
             self.node_written_at = now;

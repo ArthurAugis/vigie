@@ -18,7 +18,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let (system_tx, system_rx) = watch::channel(None);
     let (docker_tx, docker_rx) = watch::channel(Vec::new());
     let (pm2_tx, pm2_rx) = watch::channel(Vec::new());
-    let (names_tx, names_rx) = watch::channel(pterodactyl::Names::new());
+    let (names_tx, names_rx) = watch::channel(None);
     // Hub unreachable: the queue fills up, then new errors are dropped.
     let (errors_tx, errors_rx) = mpsc::channel(256);
 
