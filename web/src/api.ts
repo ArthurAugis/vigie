@@ -1,3 +1,5 @@
+import type { Outage } from "./timeline";
+
 export type NodeStatus = "online" | "degraded" | "offline";
 export type ServiceStatus = "running" | "stopped" | "errored";
 export type ManagedKind = "docker" | "pterodactyl" | "pm2";
@@ -144,11 +146,15 @@ export type LiveEvent =
 export interface StatusPage {
   status: "operational" | "degraded" | "offline";
   maintenance: string | null;
+  /** Period covered. */
+  days: number;
   services: {
     name: string;
     status: "operational" | "offline" | "pending";
-    uptime: number;
-    days: (number | null)[];
+    /** Empty: none. Services of a category follow each other. */
+    category: string;
+    monitored_since: number;
+    outages: Outage[];
   }[];
   incidents: { service: string; severity: string; title: string; started_at: number }[];
 }

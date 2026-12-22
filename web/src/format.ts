@@ -30,6 +30,14 @@ export function duration(seconds: number): string {
   return `${Math.floor(seconds / 86400)} d`;
 }
 
+/** With the smaller unit: "5 h 50 min". */
+export function preciseDuration(seconds: number): string {
+  const unit = [86400, 3600, 60].find((size) => seconds >= size);
+  const rest = unit ? seconds % unit : 0;
+  const smaller = unit === 86400 ? 3600 : unit === 3600 ? 60 : 1;
+  return rest >= smaller ? `${duration(seconds)} ${duration(rest)}` : duration(seconds);
+}
+
 export const ago = (timestamp: number) => `${duration(Date.now() / 1000 - timestamp)} ago`;
 
 export function dateTime(timestamp: number): string {

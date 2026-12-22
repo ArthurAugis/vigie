@@ -185,6 +185,8 @@ async fn admin_area_is_closed(client: &Client) {
         ("PUT", "/api/admin/settings"),
         ("GET", "/api/admin/agent-token"),
         ("GET", "/api/admin/status"),
+        ("GET", "/api/admin/layouts/personal"),
+        ("PUT", "/api/admin/layouts/public"),
         ("POST", "/api/admin/websites"),
         ("DELETE", "/api/admin/websites/x"),
         ("POST", "/api/admin/users"),
@@ -418,6 +420,39 @@ async fn websites(client: &Client) {
     assert_eq!(checks.as_array().unwrap().len(), 2);
 }
 
+/// Each page has its own categories, order and period.
+async fn layouts(client: &Client, carol: &Client) {
+    let path = "/api/admin/layouts/personal";
+    let layout = r#"{"days":90,"groups":[{"name":"","services":[]},
+        {"name":" Mine ","services":["srv:http:127.0.0.1:2","srv:http:dead"]}]}"#;
+    assert_eq!(carol.status("PUT", path, layout).await, 204);
+    let page = carol.get("/api/admin/status").await;
+    assert_eq!(page["days"], 90);
+    assert_eq!(page["services"][0]["category"], "");
+    assert_eq!(page["services"][1]["category"], "Mine");
+    assert_eq!(page["services"][1]["name"], "127.0.0.1:2");
+    assert_eq!(page["services"][1]["outages"][0]["title"], "Unavailable");
+    assert_eq!(carol.get("/api/admin/status?days=7").await["days"], 7);
+    assert_eq!(carol.get("/api/admin/status?days=9999").await["days"], 365);
+
+    // The others neither see it nor can place its services on the public page.
+    assert_eq!(client.get(path).await["days"], 30);
+    let public = "/api/admin/layouts/public";
+    assert_eq!(carol.status("PUT", public, layout).await, 204);
+    assert!(!client.get(public).await.to_string().contains("127.0.0.1"));
+    assert_eq!(client.get("/api/public/status").await["days"], 90);
+    for invalid in [
+        r#"{"days":0,"groups":[]}"#.to_owned(),
+        r#"{"days":366,"groups":[]}"#.to_owned(),
+        format!(
+            r#"{{"days":7,"groups":[{{"name":"{}","services":[]}}]}}"#,
+            "a".repeat(81)
+        ),
+    ] {
+        assert_eq!(client.status("PUT", public, &invalid).await, 422);
+    }
+}
+
 /// A private website does not exist for the others, and disappears with its owner.
 async fn private_websites(client: &Client) {
     let hub = client.hub;
@@ -468,6 +503,7 @@ async fn private_websites(client: &Client) {
     assert!(!overview.to_string().contains("127.0.0.1:2"));
     let page = client.get("/api/admin/status").await;
     assert!(page["services"].as_array().unwrap().is_empty());
+    layouts(client, &carol).await;
     let mut readings = 0;
     while readings < 3 {
         let event = events.next().await.unwrap().unwrap().into_text().unwrap();
@@ -560,7 +596,9 @@ async fn alerts(
         "srv: Server unreachable"
     );
     let public = client.get("/api/public/status").await;
-    assert!(public["services"][0]["uptime"].as_f64().unwrap() < 1.0);
+    let outage = &public["services"][0]["outages"][0];
+    assert!(outage["title"].is_null() && outage["resolved_at"].is_null());
+    assert!(outage["started_at"].is_i64());
 
     // Deletion of the retired server.
     assert_eq!(

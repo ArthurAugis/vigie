@@ -26,7 +26,7 @@ use vigie_common::protocol::{AllowedAction, HubCommand, ServiceKind};
 use crate::{
     Hub, NodeError, PendingAction, Telemetry,
     auth::{self, CurrentUser},
-    db, lock, public, random_id, settings, totp, unix_now,
+    db, layout, lock, public, random_id, settings, totp, unix_now,
     users::{self, User},
     visibility, websites,
 };
@@ -79,6 +79,10 @@ pub fn router(hub: &Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/api/admin/services/{id}", patch(update_service))
         .route("/api/admin/services/{id}/action", post(service_action))
         .route("/api/admin/status", get(public::personal))
+        .route(
+            "/api/admin/layouts/{page}",
+            get(layout::show).put(layout::update),
+        )
         .route("/api/admin/websites", post(websites::create))
         .route("/api/admin/websites/{id}", delete(websites::delete))
         .route("/api/admin/users", post(users::create))

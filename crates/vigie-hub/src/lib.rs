@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod auth;
 mod db;
+mod layout;
 mod public;
 mod settings;
 mod totp;

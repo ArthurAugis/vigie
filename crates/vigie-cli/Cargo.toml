@@ -15,6 +15,6 @@ anyhow = "1.0.105"
 rpassword = "7.5.5"
 tokio = { version = "1.55.0", features = ["rt"] }
 tracing-subscriber = "0.3.24"
-vigie-agent = { version = "0.3.0", path = "../vigie-agent" }
-vigie-common = { version = "0.3.0", path = "../vigie-common" }
-vigie-hub = { version = "0.3.0", path = "../vigie-hub" }
+vigie-agent = { version = "0.4.0", path = "../vigie-agent" }
+vigie-common = { version = "0.4.0", path = "../vigie-common" }
+vigie-hub = { version = "0.4.0", path = "../vigie-hub" }

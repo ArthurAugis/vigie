@@ -65,7 +65,7 @@ export default function Admin() {
     } else if (page === "services") content = <Services services={services} nodes={nodes} reload={reload} />;
     else if (page === "status") content = <MyStatus services={services} nodes={nodes} reload={reload} />;
     else if (page === "errors") content = <Errors errors={overview.recent_errors} />;
-    else if (page === "settings") content = <Settings overview={overview} reload={reload} />;
+    else if (page === "settings") content = <Settings overview={overview} services={services} reload={reload} />;
     else content = <Servers overview={overview} services={services} />;
   }
   const tab = TABS.find(([path]) => path === `/admin/${page}`)?.[0] ?? "/admin";

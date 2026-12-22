@@ -16,7 +16,7 @@ export function Section({
         <h2>{title}</h2>
         <p className="max-w-prose text-sm text-ink-2">{description}</p>
       </div>
-      <div className="space-y-3">{children}</div>
+      <div className="min-w-0 space-y-3">{children}</div>
     </section>
   );
 }
