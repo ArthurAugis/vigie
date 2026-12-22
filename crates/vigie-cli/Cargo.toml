@@ -1,0 +1,20 @@
+[package]
+name = "vigie-cli"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "vigie"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+rpassword = "7.5.5"
+tokio = { version = "1.55.0", features = ["rt"] }
+tracing-subscriber = "0.3.24"
+vigie-agent = { version = "0.1.0", path = "../vigie-agent" }
+vigie-common = { version = "0.1.0", path = "../vigie-common" }
+vigie-hub = { version = "0.1.0", path = "../vigie-hub" }

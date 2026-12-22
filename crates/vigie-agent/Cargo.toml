@@ -1,0 +1,23 @@
+[package]
+name = "vigie-agent"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+bollard = "0.22.0"
+futures-util = "0.3.34"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
+tokio = { version = "1.55.0", features = ["rt", "macros", "time", "sync", "net", "process", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+tracing = "0.1.45"
+url = "2.5.9"
+vigie-common = { version = "0.1.0", path = "../vigie-common" }
+

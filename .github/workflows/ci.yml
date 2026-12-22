@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+        env:
+          VITE_REPO: ${{ github.repository }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: web/dist
+          if-no-files-found: error
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: shellcheck -S warning scripts/*.sh
+
+  # Each architecture is built and tested on a machine of the same type.
+  build:
+    needs: web
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web/dist
+      - name: musl tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked --workspace --target "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: Static binary
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/vigie" "dist/vigie-$TARGET"
+          file "dist/vigie-$TARGET" | grep -E 'static(ally|-pie) linked'
+      - name: Installation on Debian, Red Hat and Alpine
+        run: sh scripts/test-install.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vigie-${{ matrix.target }}
+          path: dist/vigie-${{ matrix.target }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the project version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vigie-*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        run: |
+          sed "s|^REPO=.*|REPO=\"$GITHUB_REPOSITORY\"|" scripts/install.sh > dist/install.sh
+          cd dist
+          sha256sum vigie-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes vigie-* SHA256SUMS install.sh

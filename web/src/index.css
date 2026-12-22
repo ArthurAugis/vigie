@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --plane: #f3f6f7;
+  --surface: #ffffff;
+  --raised: #e9eef0;
+  --ink: #14202a;
+  --ink-2: #52616d;
+  --line: #d9e0e4;
+  --accent: #0f6580;
+  --on-accent: #ffffff;
+  --good: #0a7d1c;
+  --warning: #8f5b00;
+  --critical: #c42b2c;
+  --fill-good: #0aac23;
+  --fill-warning: #fbb315;
+  --fill-critical: #dc3c3d;
+  --series-1: #257de0;
+  --series-2: #f47230;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --plane: #0c1318;
+    --surface: #141d24;
+    --raised: #1e2a33;
+    --ink: #e7edf1;
+    --ink-2: #9aa9b4;
+    --line: #28353f;
+    --accent: #62bdd8;
+    --on-accent: #08161c;
+    --good: #4fca5e;
+    --warning: #fbb315;
+    --critical: #ff8080;
+    --series-1: #338ced;
+    --series-2: #e76624;
+  }
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-plane: var(--plane);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-good: var(--good);
+  --color-warning: var(--warning);
+  --color-critical: var(--critical);
+  --color-fill-good: var(--fill-good);
+  --color-fill-warning: var(--fill-warning);
+  --color-fill-critical: var(--fill-critical);
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  body {
+    background: var(--plane);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 600;
+    text-wrap: balance;
+  }
+  button,
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  input,
+  textarea,
+  select {
+    accent-color: var(--accent);
+    caret-color: var(--accent);
+  }
+  ::placeholder {
+    color: var(--ink-2);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

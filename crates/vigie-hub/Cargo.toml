@@ -1,0 +1,31 @@
+[package]
+name = "vigie-hub"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+axum = { version = "0.8.9", features = ["ws"] }
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+rustls = { version = "0.23.49", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+subtle = "2.6.1"
+tokio = { version = "1.55.0", features = ["rt", "macros", "time", "sync", "net"] }
+tracing = "0.1.45"
+url = "2.5.9"
+vigie-common = { version = "0.1.0", path = "../vigie-common" }
+
+[dev-dependencies]
+tokio = { version = "1.55.0", features = ["io-util"] }
+tokio-tungstenite = "0.30.0"
+vigie-agent = { path = "../vigie-agent" }
+
