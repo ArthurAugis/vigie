@@ -70,6 +70,10 @@ export interface Service {
   updated_at: number;
   /** Website added in the panel. */
   is_removable: boolean;
+  /** Only seen by the reader. */
+  is_private: boolean;
+  /** On the status page of the reader. */
+  is_followed: boolean;
 }
 
 export interface Incident {
@@ -137,12 +141,12 @@ export type LiveEvent =
   | { type: "node_status"; node_id: string; status: NodeStatus }
   | { type: "incident"; node_id: string; title: string; resolved: boolean };
 
-export interface PublicStatus {
+export interface StatusPage {
   status: "operational" | "degraded" | "offline";
   maintenance: string | null;
   services: {
     name: string;
-    status: "operational" | "offline";
+    status: "operational" | "offline" | "pending";
     uptime: number;
     days: (number | null)[];
   }[];

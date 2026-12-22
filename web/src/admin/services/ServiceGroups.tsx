@@ -77,9 +77,11 @@ function ServiceCard({ service, showNode, onOpen }: { service: ServiceView; show
             <span className="block truncate font-medium" title={service.title}>
               {service.title}
             </span>
-            {(showNode || service.is_public) && (
+            {(showNode || service.is_public || service.is_private) && (
               <span className="block truncate text-sm text-ink-2">
-                {[showNode && service.node_id, service.is_public && "Public"].filter(Boolean).join(", ")}
+                {[showNode && service.node_id, service.is_public && "Public", service.is_private && "Only you"]
+                  .filter(Boolean)
+                  .join(", ")}
               </span>
             )}
           </span>

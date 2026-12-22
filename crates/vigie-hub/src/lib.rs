@@ -8,6 +8,7 @@ mod public;
 mod settings;
 mod totp;
 mod users;
+mod visibility;
 mod websites;
 
 pub use auth::hash_password;
@@ -43,7 +44,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use axum::{Router, extract::ws::Utf8Bytes, routing::get};
+use axum::{Router, routing::get};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use tokio::{
@@ -73,8 +74,9 @@ struct Hub {
     totp_setup: Mutex<HashMap<i64, Vec<u8>>>,
     settings: Mutex<settings::Settings>,
     notifier: alerts::Notifier,
-    /// JSON events for the browsers.
-    events: broadcast::Sender<Utf8Bytes>,
+    owners: Mutex<visibility::Owners>,
+    /// Events for the browsers.
+    events: broadcast::Sender<Arc<visibility::Broadcast>>,
     next_connection: AtomicU64,
 }
 
@@ -135,17 +137,6 @@ impl Hub {
         lock(&self.live)
     }
 
-    fn publish(&self, event: &Event) {
-        if self.events.receiver_count() == 0 {
-            return;
-        }
-        match serde_json::to_string(event) {
-            // Only fails if the last browser has just left.
-            Ok(json) => drop(self.events.send(json.into())),
-            Err(e) => error!("event cannot be serialized: {e}"),
-        }
-    }
-
     fn connection_id(&self) -> u64 {
         self.next_connection.fetch_add(1, Ordering::Relaxed)
     }
@@ -167,6 +158,7 @@ pub async fn serve(config: HubConfig, listener: TcpListener) -> Result<()> {
     let db = users::open(&config).await?;
     db::reset_node_status(&db).await?;
     let settings = settings::load(&db, &config).await?;
+    let owners = visibility::load(&db).await?;
     let notifier = alerts::Notifier::start()?;
     let hub = Arc::new(Hub {
         config,
@@ -178,6 +170,7 @@ pub async fn serve(config: HubConfig, listener: TcpListener) -> Result<()> {
         totp_setup: Mutex::default(),
         settings: Mutex::new(settings),
         notifier,
+        owners: Mutex::new(owners),
         events: broadcast::channel(64).0,
         next_connection: AtomicU64::new(0),
     });

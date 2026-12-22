@@ -1,17 +1,26 @@
 import { type FormEvent, useState } from "react";
 import { api } from "../../api";
-import { Button, Field, inputClass } from "../../ui";
+import { Button, Checkbox, Field, inputClass } from "../../ui";
 import { type Reload, useRequest } from "../useRequest";
 
-export function AddWebsite({ nodes, reload }: { nodes: string[]; reload: Reload }) {
+export function AddWebsite({
+  nodes,
+  reload,
+  privateByDefault = false,
+}: {
+  nodes: string[];
+  reload: Reload;
+  privateByDefault?: boolean;
+}) {
   const [url, setUrl] = useState("");
   const [node, setNode] = useState(nodes[0] ?? "");
+  const [isPrivate, setIsPrivate] = useState(privateByDefault);
   const { busy, notice, run } = useRequest(reload);
   if (nodes.length === 0) return null;
 
   const add = async (e: FormEvent) => {
     e.preventDefault();
-    if (await run(() => api("POST", "/api/admin/websites", { node_id: node, url }))) setUrl("");
+    if (await run(() => api("POST", "/api/admin/websites", { node_id: node, url, is_private: isPrivate }))) setUrl("");
   };
   return (
     <form onSubmit={add} className="space-y-3 rounded-lg border border-line bg-surface p-4">
@@ -45,6 +54,9 @@ export function AddWebsite({ nodes, reload }: { nodes: string[]; reload: Reload 
           Add
         </Button>
       </div>
+      <Checkbox checked={isPrivate} onChange={setIsPrivate}>
+        Only visible to me, on my status page
+      </Checkbox>
       {notice}
     </form>
   );

@@ -88,10 +88,13 @@ async fn handle(hub: &Hub, mut socket: WebSocket) -> Result<()> {
         warn!("{node_id}: connection replaced (duplicate server_name?)");
     }
     info!("{node_id} connected (agent {agent_version})");
-    hub.publish(&Event::NodeStatus {
-        node_id: &node_id,
-        status: "online",
-    });
+    hub.publish(
+        &Event::NodeStatus {
+            node_id: &node_id,
+            status: "online",
+        },
+        None,
+    );
 
     let mut session = Session::new(hub, &node_id, connection).await?;
     // Read after the node went live: a website added in the meantime arrives as a command.
@@ -227,17 +230,24 @@ impl<'a> Session<'a> {
     }
 
     async fn telemetry(&mut self, telemetry: Telemetry, errors: Vec<ErrorLog>) {
-        let status = node_status(&telemetry);
+        // A private website must not degrade the server for everyone else.
+        let status = {
+            let owners = lock(&self.hub.owners);
+            node_status(&telemetry.visible_to(self.node, None, &owners))
+        };
         // An unavailable database must not interrupt live updates.
         if let Err(e) = self.persist(&telemetry, status).await {
             error!("{}: database write: {e}", self.node);
         }
-        self.hub.publish(&Event::Telemetry {
-            node_id: self.node,
-            status,
-            telemetry: &telemetry,
-            recent_errors: &errors,
-        });
+        self.hub.publish(
+            &Event::Telemetry {
+                node_id: self.node,
+                status,
+                telemetry: &telemetry,
+                recent_errors: &errors,
+            },
+            None,
+        );
 
         if !errors.is_empty() {
             let mut recent = lock(&self.hub.errors);
@@ -322,10 +332,13 @@ impl<'a> Session<'a> {
             }
             live.remove(self.node);
         }
-        self.hub.publish(&Event::NodeStatus {
-            node_id: self.node,
-            status: "offline",
-        });
+        self.hub.publish(
+            &Event::NodeStatus {
+                node_id: self.node,
+                status: "offline",
+            },
+            None,
+        );
         let written = async {
             let mut db = self.hub.db.acquire().await?;
             db::set_node_status(&mut db, self.node, "offline").await

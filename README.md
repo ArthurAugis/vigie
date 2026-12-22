@@ -50,6 +50,8 @@ The agent runs as root, which it needs to read Docker and every user's PM2. The 
 
 The account chosen during installation is the first one. Its name and password, and those of other users, are then managed under **Settings**; `admin_user` and `admin_password_hash` in `hub.toml` are no longer read once the database exists. All users have the same rights.
 
+Each user has their own **My status** page, seen by nobody else, and chooses the services shown on it. A website can also be marked **Only visible to me**: the other users do not see it in the panel, it never appears on the public page, and it sends no Discord alert since the channel is shared. It is deleted along with the account. Anyone with root access to the hub can still read it in the database and the logs.
+
 ## Day to day
 
 | Need | Command |

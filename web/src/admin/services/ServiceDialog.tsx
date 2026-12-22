@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type Action, api, servicePath } from "../../api";
 import { bytes, count, duration, percent, share } from "../../format";
-import { Button, ConfirmButton, Field, inputClass, Status } from "../../ui";
+import { Button, Checkbox, ConfirmButton, Field, inputClass, Status } from "../../ui";
 import type { ServiceView } from "../store";
 import { type Reload, useRequest } from "../useRequest";
 import { Certificate } from "./Certificate";
@@ -157,13 +157,26 @@ function Details({ service: { live, http, host, name, title } }: { service: Serv
 
 function Display({ service, reload }: { service: ServiceView; reload: Reload }) {
   const [isPublic, setIsPublic] = useState(service.is_public);
+  const [isFollowed, setIsFollowed] = useState(service.is_followed);
+  const [isPrivate, setIsPrivate] = useState(service.is_private);
   const [label, setLabel] = useState(service.public_label ?? "");
   const { busy, notice, run } = useRequest(reload);
-  const changed = isPublic !== service.is_public || label.trim() !== (service.public_label ?? "");
+  const changed =
+    isPublic !== service.is_public ||
+    isFollowed !== service.is_followed ||
+    isPrivate !== service.is_private ||
+    label.trim() !== (service.public_label ?? "");
 
   const save = (e: FormEvent) => {
     e.preventDefault();
-    void run(() => api("PATCH", servicePath(service.id), { is_public: isPublic, public_label: label }));
+    const body = {
+      is_public: isPublic,
+      is_followed: isFollowed,
+      public_label: label,
+      // Refused for anything other than a website added in the panel.
+      ...(service.is_removable && { is_private: isPrivate }),
+    };
+    void run(() => api("PATCH", servicePath(service.id), body));
   };
 
   return (
@@ -177,10 +190,30 @@ function Display({ service, reload }: { service: ServiceView; reload: Reload }) 
           onChange={(e) => setLabel(e.target.value)}
         />
       </Field>
-      <label className="flex min-h-9 items-center gap-2 text-sm">
-        <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} className="size-4" />
-        Show on the public page
-      </label>
+      <div>
+        <Checkbox checked={isFollowed} onChange={setIsFollowed}>
+          Show on my status page
+        </Checkbox>
+        <Checkbox checked={isPublic} disabled={isPrivate} onChange={setIsPublic}>
+          Show on the public page
+        </Checkbox>
+        {service.is_removable && (
+          <Checkbox
+            checked={isPrivate}
+            onChange={(checked) => {
+              setIsPrivate(checked);
+              if (checked) setIsPublic(false);
+            }}
+          >
+            Only visible to me
+          </Checkbox>
+        )}
+      </div>
+      {isPrivate && (
+        <p className="text-sm text-ink-2">
+          Hidden from the other users. It sends no Discord alert, since the channel is shared.
+        </p>
+      )}
       {notice}
       <Button type="submit" busy={busy} disabled={!changed}>
         Save

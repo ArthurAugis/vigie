@@ -148,6 +148,7 @@ async fn full_stack() {
     agent_reports(&client, events).await;
     public_page(&client).await;
     websites(&client).await;
+    private_websites(&client).await;
     alerts(&client, &mut notifications, agent).await;
     maintenance(&client).await;
     two_factor(&client).await;
@@ -183,6 +184,7 @@ async fn admin_area_is_closed(client: &Client) {
         ("DELETE", "/api/admin/nodes/x"),
         ("PUT", "/api/admin/settings"),
         ("GET", "/api/admin/agent-token"),
+        ("GET", "/api/admin/status"),
         ("POST", "/api/admin/websites"),
         ("DELETE", "/api/admin/websites/x"),
         ("POST", "/api/admin/users"),
@@ -414,6 +416,116 @@ async fn websites(client: &Client) {
     assert!(find(&overview).is_none());
     let checks = &overview["nodes"][0]["latest"]["http_results"];
     assert_eq!(checks.as_array().unwrap().len(), 2);
+}
+
+/// A private website does not exist for the others, and disappears with its owner.
+async fn private_websites(client: &Client) {
+    let hub = client.hub;
+    let body = format!(
+        r#"{{"username":"carol","password":"carol's long password","current_password":"{PASSWORD}"}}"#
+    );
+    assert_eq!(client.status("POST", "/api/admin/users", &body).await, 201);
+    let mut carol = Client {
+        hub,
+        cookie: String::new(),
+    };
+    let login = login_body("carol", "carol's long password");
+    let (_, headers, _) = carol.send("POST", "/api/auth/login", &login).await;
+    let cookie = headers.lines().find_map(|l| l.strip_prefix("set-cookie: "));
+    cookie
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .clone_into(&mut carol.cookie);
+
+    // The second one always fails: neither the server nor Discord may show it.
+    let mut events = open_events(client).await;
+    let mut own_events = open_events(&carol).await;
+    let website =
+        format!(r#"{{"node_id":"srv","url":"http://{hub}/api/public/status","is_private":true}}"#);
+    let secret = r#"{"node_id":"srv","url":"tcp://127.0.0.1:2","is_private":true}"#;
+    let websites = "/api/admin/websites";
+    for body in [website.as_str(), secret] {
+        assert_eq!(carol.status("POST", websites, body).await, 201);
+        assert_eq!(carol.status("POST", websites, body).await, 409);
+    }
+    let seen = |o: &Value| o["services"].as_array().unwrap().len();
+    let overview = carol
+        .overview_until(|o| seen(o) == 4 && o["incidents"].to_string().contains("127.0.0.1:2"))
+        .await;
+    assert!(
+        overview["services"]
+            .to_string()
+            .contains(r#""is_private":true"#)
+    );
+    let page = carol.get("/api/admin/status").await;
+    assert_eq!(page["status"], "degraded");
+    assert_eq!(page["services"].as_array().unwrap().len(), 2);
+
+    let overview = client.get("/api/admin/overview").await;
+    assert_eq!(seen(&overview), 2);
+    assert!(!overview.to_string().contains("127.0.0.1:2"));
+    let page = client.get("/api/admin/status").await;
+    assert!(page["services"].as_array().unwrap().is_empty());
+    let mut readings = 0;
+    while readings < 3 {
+        let event = events.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(!event.contains("127.0.0.1:2"), "{event}");
+        readings += usize::from(event.contains(r#""type":"telemetry""#));
+    }
+    loop {
+        let event = own_events
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        if event.contains("tcp://127.0.0.1:2") {
+            break;
+        }
+    }
+
+    let hidden = "/api/admin/services/srv%3Ahttp%3A127.0.0.1%3A2";
+    let removal = "/api/admin/websites/srv%3Ahttp%3A127.0.0.1%3A2";
+    let action = r#"{"action":"restart"}"#;
+    for (method, path, body) in [
+        ("PATCH", hidden, r#"{"is_followed":true}"#),
+        ("PATCH", hidden, r#"{"is_private":false}"#),
+        ("POST", &format!("{hidden}/action"), action),
+        ("DELETE", removal, ""),
+    ] {
+        assert_eq!(client.status(method, path, body).await, 404, "{path}");
+    }
+    let public = r#"{"is_public":true}"#;
+    assert_eq!(carol.status("PATCH", hidden, public).await, 422);
+    let declared = "/api/admin/services/srv%3Ahttp%3Adead";
+    let private = r#"{"is_private":true}"#;
+    assert_eq!(carol.status("PATCH", declared, private).await, 422);
+
+    // The same address is not refused: that would reveal it.
+    let same = r#"{"node_id":"srv","url":"tcp://127.0.0.1:2"}"#;
+    assert_eq!(client.status("POST", websites, same).await, 201);
+    let copy = "srv%3Ahttp%3A127.0.0.1%3A2%20(2)";
+    let path = format!("{websites}/{copy}");
+    assert_eq!(client.status("DELETE", &path, "").await, 204);
+
+    // Shared, then private again.
+    let shared = r#"{"is_private":false}"#;
+    assert_eq!(carol.status("PATCH", hidden, shared).await, 204);
+    assert_eq!(seen(&client.get("/api/admin/overview").await), 3);
+    assert_eq!(carol.status("PATCH", hidden, private).await, 204);
+    assert_eq!(seen(&client.get("/api/admin/overview").await), 2);
+
+    let users = client.get("/api/admin/overview").await["users"].clone();
+    let users = users.as_array().unwrap();
+    let id = &users.iter().find(|u| u["username"] == "carol").unwrap()["id"];
+    let path = format!("/api/admin/users/{id}");
+    assert_eq!(client.status("DELETE", &path, "").await, 204);
+    // Free again: nothing is left of the website.
+    assert_eq!(client.status("POST", websites, secret).await, 201);
+    assert_eq!(client.status("DELETE", removal, "").await, 204);
 }
 
 /// Alert on the failing probe, loss of the agent, then deletion of the retired server.

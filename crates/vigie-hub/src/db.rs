@@ -216,13 +216,15 @@ pub async fn delete_unconfigured(db: &mut SqliteConnection, id: &str) -> sqlx::R
     // Otherwise `ON DELETE SET NULL` would turn them into incidents of the whole node.
     sqlx::query(
         "DELETE FROM incidents WHERE service_id = (SELECT id FROM monitored_services
-             WHERE id = ? AND is_public = 0 AND public_label IS NULL)",
+             WHERE id = ? AND is_public = 0 AND public_label IS NULL
+             AND id NOT IN (SELECT service_id FROM followed_services))",
     )
     .bind(id)
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "DELETE FROM monitored_services WHERE id = ? AND is_public = 0 AND public_label IS NULL",
+        "DELETE FROM monitored_services WHERE id = ? AND is_public = 0 AND public_label IS NULL
+             AND id NOT IN (SELECT service_id FROM followed_services)",
     )
     .bind(id)
     .execute(db)
@@ -244,7 +246,8 @@ pub async fn purge(db: &SqlitePool, cutoff: i64, reported: &HashSet<String>) -> 
 
     let stale: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM monitored_services
-         WHERE updated_at < ? AND is_public = 0 AND public_label IS NULL",
+         WHERE updated_at < ? AND is_public = 0 AND public_label IS NULL
+             AND id NOT IN (SELECT service_id FROM followed_services)",
     )
     .bind(cutoff)
     .fetch_all(db)

@@ -16,7 +16,7 @@ use crate::{
     Hub,
     api::ApiError,
     auth::{self, CurrentUser},
-    db, unix_now,
+    db, unix_now, websites,
 };
 
 const MAX_USERNAME_CHARS: usize = 64;
@@ -201,17 +201,23 @@ pub async fn delete(
             "you cannot delete your own account",
         ));
     }
+    let mut tx = hub.db.begin().await?;
+    let nodes = websites::delete_owned(&mut tx, id).await?;
     // Two administrators deleting each other at the same time: one account must remain.
     let deleted =
         sqlx::query("DELETE FROM users WHERE id = ? AND (SELECT count(*) FROM users) > 1")
             .bind(id)
-            .execute(&hub.db)
+            .execute(&mut *tx)
             .await?;
     if deleted.rows_affected() == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "unknown account"));
     }
+    tx.commit().await?;
     hub.sessions.revoke(id, None);
     info!("account deleted: {id}");
+    for node in nodes {
+        websites::push(&hub, &node).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

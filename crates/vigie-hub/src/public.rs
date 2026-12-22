@@ -1,14 +1,15 @@
-//! Public status page: exposes no internal identifier and no incident details.
+//! Status pages, public or personal: no internal identifier and no incident details.
 
 use std::sync::Arc;
 
-use axum::{Json, extract::State};
+use axum::{Extension, Json, extract::State};
 use serde::Serialize;
 use sqlx::FromRow;
 
 use crate::{
     Hub,
     api::{ApiError, MAINTENANCE},
+    auth::CurrentUser,
     db, unix_now,
 };
 
@@ -16,7 +17,7 @@ const DAY: i64 = 86_400;
 const HISTORY_DAYS: i64 = 30;
 
 #[derive(Serialize)]
-pub struct PublicStatus {
+pub struct StatusPage {
     status: &'static str,
     /// Maintenance message, if any.
     maintenance: Option<String>,
@@ -71,14 +72,34 @@ impl IncidentRow {
     }
 }
 
-pub async fn status(State(hub): State<Arc<Hub>>) -> Result<Json<PublicStatus>, ApiError> {
+pub async fn status(State(hub): State<Arc<Hub>>) -> Result<Json<StatusPage>, ApiError> {
+    let mut page = build(&hub, None).await?;
+    page.maintenance = db::setting(&hub.db, MAINTENANCE).await?;
+    Ok(Json(page))
+}
+
+/// Services followed by the reader.
+pub async fn personal(
+    State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Json<StatusPage>, ApiError> {
+    Ok(Json(build(&hub, Some(user.id)).await?))
+}
+
+/// `user`: `None` for the public page.
+async fn build(hub: &Hub, user: Option<i64>) -> Result<StatusPage, ApiError> {
     let now = unix_now();
     let rows: Vec<ServiceRow> = sqlx::query_as(
         "SELECT s.id, s.node_id, coalesce(s.public_label, s.name) AS name, s.status,
-             n.created_at AS monitored_since
+             coalesce(w.created_at, n.created_at) AS monitored_since
          FROM monitored_services s JOIN nodes n ON n.id = s.node_id
-         WHERE s.is_public = 1 ORDER BY 3",
+         LEFT JOIN websites w ON s.id = w.node_id || ':http:' || w.name
+         WHERE CASE WHEN ?1 IS NULL THEN s.is_public = 1
+                 ELSE s.id IN (SELECT service_id FROM followed_services WHERE user_id = ?1) END
+             AND (w.owner_id IS NULL OR w.owner_id IS ?1)
+         ORDER BY 3",
     )
+    .bind(user)
     .fetch_all(&hub.db)
     .await?;
     let history: Vec<IncidentRow> = sqlx::query_as(
@@ -110,10 +131,10 @@ pub async fn status(State(hub): State<Arc<Hub>>) -> Result<Json<PublicStatus>, A
             .collect();
         services.push(PublicService {
             name: row.name.clone(),
-            status: if online && row.status == "running" {
-                "operational"
-            } else {
-                "offline"
+            status: match row.status.as_str() {
+                "running" if online => "operational",
+                "pending" => "pending",
+                _ => "offline",
             },
             uptime: uptime(
                 &outages,
@@ -144,12 +165,12 @@ pub async fn status(State(hub): State<Arc<Hub>>) -> Result<Json<PublicStatus>, A
         n if n == services.len() => "offline",
         _ => "degraded",
     };
-    Ok(Json(PublicStatus {
-        maintenance: db::setting(&hub.db, MAINTENANCE).await?,
+    Ok(StatusPage {
+        maintenance: None,
         status,
         services,
         incidents,
-    }))
+    })
 }
 
 /// Share of [from, to] outside of any outage, since outages can overlap.

@@ -26,9 +26,9 @@ use vigie_common::protocol::{AllowedAction, HubCommand, ServiceKind};
 use crate::{
     Hub, NodeError, PendingAction, Telemetry,
     auth::{self, CurrentUser},
-    db, lock, random_id, settings, totp, unix_now,
+    db, lock, public, random_id, settings, totp, unix_now,
     users::{self, User},
-    websites,
+    visibility, websites,
 };
 
 /// Longer than the agent's timeouts: 30 s per PM2 command, and it chains two.
@@ -78,6 +78,7 @@ pub fn router(hub: &Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/api/admin/nodes/{id}/metrics", get(metrics))
         .route("/api/admin/services/{id}", patch(update_service))
         .route("/api/admin/services/{id}/action", post(service_action))
+        .route("/api/admin/status", get(public::personal))
         .route("/api/admin/websites", post(websites::create))
         .route("/api/admin/websites/{id}", delete(websites::delete))
         .route("/api/admin/users", post(users::create))
@@ -120,6 +121,10 @@ struct Service {
     updated_at: i64,
     /// Website added in the panel, hence removable.
     is_removable: bool,
+    /// Only seen by the reader.
+    is_private: bool,
+    /// On the status page of the reader.
+    is_followed: bool,
 }
 
 #[derive(Serialize, FromRow)]
@@ -156,18 +161,27 @@ async fn overview(
     )
     .fetch_all(&hub.db)
     .await?;
+    // The private websites of the others are left out, with their incidents.
     let services = sqlx::query_as(
-        "SELECT id, node_id, kind, name, status, is_public, public_label, updated_at,
-             EXISTS (SELECT 1 FROM websites w WHERE s.kind = 'http'
-                 AND w.node_id = s.node_id AND w.name = s.name) AS is_removable
-         FROM monitored_services s ORDER BY node_id, kind, name",
+        "SELECT s.id, s.node_id, s.kind, s.name, s.status, s.is_public, s.public_label,
+             s.updated_at, w.name IS NOT NULL AS is_removable,
+             w.owner_id IS NOT NULL AS is_private, f.user_id IS NOT NULL AS is_followed
+         FROM monitored_services s
+         LEFT JOIN websites w ON s.id = w.node_id || ':http:' || w.name
+         LEFT JOIN followed_services f ON f.service_id = s.id AND f.user_id = ?1
+         WHERE w.owner_id IS NULL OR w.owner_id = ?1
+         ORDER BY s.node_id, s.kind, s.name",
     )
+    .bind(user.id)
     .fetch_all(&hub.db)
     .await?;
     let incidents = sqlx::query_as(
         "SELECT id, service_id, node_id, severity, title, details, started_at
-         FROM incidents WHERE resolved_at IS NULL ORDER BY started_at DESC",
+         FROM incidents WHERE resolved_at IS NULL AND (service_id IS NULL
+             OR service_id NOT IN (SELECT id FROM private_services WHERE owner_id <> ?))
+         ORDER BY started_at DESC",
     )
+    .bind(user.id)
     .fetch_all(&hub.db)
     .await?;
 
@@ -175,12 +189,16 @@ async fn overview(
     let users = users::list(&hub.db).await?;
 
     // Memory is authoritative for node status; the database can lag by 30 s.
+    let owners = lock(&hub.owners).clone();
     let live = hub.live();
     for node in &mut nodes {
         node.status = "offline";
         if let Some(live) = live.get(&node.id) {
             node.status = live.status;
-            node.latest = live.latest.clone();
+            node.latest = live
+                .latest
+                .as_ref()
+                .map(|latest| latest.visible_to(&node.id, Some(user.id), &owners));
         }
     }
     drop(live);
@@ -275,37 +293,68 @@ struct ServiceUpdate {
     is_public: Option<bool>,
     /// Empty string: back to the original name.
     public_label: Option<String>,
+    /// Only seen by the reader. Reserved for the websites added in the panel.
+    is_private: Option<bool>,
+    /// Shown on the status page of the reader.
+    is_followed: Option<bool>,
 }
 
 async fn update_service(
     State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
     Json(update): Json<ServiceUpdate>,
 ) -> Result<StatusCode, ApiError> {
+    let invalid = |message| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message);
     let label = update.public_label.as_deref().map(str::trim);
     if label.is_some_and(|label| label.chars().count() > MAX_LABEL_CHARS) {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "label too long",
-        ));
+        return Err(invalid("label too long"));
     }
-    let updated = sqlx::query(
-        "UPDATE monitored_services SET is_public = coalesce(?1, is_public),
-             public_label = CASE WHEN ?2 IS NULL THEN public_label ELSE nullif(?2, '') END
-         WHERE id = ?3",
+    visibility::check(&hub.db, user.id, &id).await?;
+
+    let mut tx = hub.db.begin().await?;
+    let owner = update.is_private.map(|private| private.then_some(user.id));
+    if let Some(owner) = owner {
+        let updated =
+            sqlx::query("UPDATE websites SET owner_id = ? WHERE node_id || ':http:' || name = ?")
+                .bind(owner)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        if updated.rows_affected() == 0 && owner.is_some() {
+            return Err(invalid("only a website added in the panel can be private"));
+        }
+    }
+    let is_private: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM private_services WHERE id = ?)")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if is_private && update.is_public == Some(true) {
+        return Err(invalid("a private website cannot be on the public page"));
+    }
+    sqlx::query(
+        "UPDATE monitored_services SET is_public = coalesce(?1, is_public) AND NOT ?2,
+             public_label = CASE WHEN ?3 IS NULL THEN public_label ELSE nullif(?3, '') END
+         WHERE id = ?4",
     )
     .bind(update.is_public)
+    .bind(is_private)
     .bind(label)
     .bind(&id)
-    .execute(&hub.db)
+    .execute(&mut *tx)
     .await?;
-    match updated.rows_affected() {
-        0 => Err(unknown_service()),
-        _ => Ok(StatusCode::NO_CONTENT),
+    if let Some(followed) = update.is_followed {
+        websites::follow(&mut tx, user.id, &id, followed).await?;
     }
+    tx.commit().await?;
+    if let Some(owner) = owner {
+        hub.set_owner(id, owner);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
-fn unknown_service() -> ApiError {
+pub fn unknown_service() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "unknown service")
 }
 
@@ -316,17 +365,13 @@ struct ActionRequest {
 
 async fn service_action(
     State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM monitored_services WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&hub.db)
-        .await?;
+    visibility::check(&hub.db, user.id, &id).await?;
     let mut parts = id.splitn(3, ':');
-    let (Some(_), Some(node), Some(kind), Some(target)) =
-        (known, parts.next(), parts.next(), parts.next())
-    else {
+    let (Some(node), Some(kind), Some(target)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(unknown_service());
     };
     let Some(target_kind) = ServiceKind::parse(kind) else {
@@ -506,8 +551,10 @@ async fn forward(mut socket: WebSocket, hub: Arc<Hub>, user: CurrentUser) {
             event = events.recv() => match event {
                 // Logged out, expired or deleted account.
                 Ok(_) if hub.sessions.user(&user.session).is_none() => return,
-                Ok(json) => {
-                    let sent = timeout(SEND_TIMEOUT, socket.send(Message::Text(json))).await;
+                Ok(event) => {
+                    let Some(json) = event.for_user(user.id) else { continue };
+                    let sent =
+                        timeout(SEND_TIMEOUT, socket.send(Message::Text(json.clone()))).await;
                     if !matches!(sent, Ok(Ok(()))) {
                         return;
                     }

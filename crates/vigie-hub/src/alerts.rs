@@ -316,13 +316,15 @@ impl Engine {
         config: &AlertsConfig,
     ) -> sqlx::Result<()> {
         let grace = i64::from(config.grace_sec);
-        let webhook = config.discord_webhook.as_ref();
         let Observation {
             key,
             service_id,
             subject,
             problem,
         } = observation;
+        // The Discord channel is shared: a private website is never mentioned there.
+        let owner = service_id.as_deref().and_then(|id| hub.owner(id));
+        let webhook = config.discord_webhook.as_ref().filter(|_| owner.is_none());
         if problem.is_none() && !self.entries.contains_key(&key) {
             return Ok(());
         }
@@ -349,11 +351,14 @@ impl Engine {
                 .last_insert_rowid();
                 entry.incident = Some((id, problem.title.to_owned()));
                 warn!("incident: {subject}: {}", problem.title);
-                hub.publish(&Event::Incident {
-                    node_id: &key.0,
-                    title: problem.title,
-                    resolved: false,
-                });
+                hub.publish(
+                    &Event::Incident {
+                        node_id: &key.0,
+                        title: problem.title,
+                        resolved: false,
+                    },
+                    owner,
+                );
                 hub.notifier.send(
                     webhook,
                     Notification {
@@ -376,11 +381,14 @@ impl Engine {
                         .execute(&hub.db)
                         .await?;
                     info!("recovered: {subject}: {title}");
-                    hub.publish(&Event::Incident {
-                        node_id: &key.0,
-                        title,
-                        resolved: true,
-                    });
+                    hub.publish(
+                        &Event::Incident {
+                            node_id: &key.0,
+                            title,
+                            resolved: true,
+                        },
+                        owner,
+                    );
                     hub.notifier.send(
                         webhook,
                         Notification {

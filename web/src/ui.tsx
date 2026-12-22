@@ -100,6 +100,31 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   );
 }
 
+export function Checkbox({
+  checked,
+  disabled,
+  onChange,
+  children,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label className="flex min-h-9 w-fit items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        className="size-4 shrink-0"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {children}
+    </label>
+  );
+}
+
 /** Usage level: the value is always written, color only supports it. */
 export function Meter({ label, value, text }: { label: string; value: number; text: string }) {
   const fill = value >= 90 ? "bg-fill-critical" : value >= 75 ? "bg-fill-warning" : "bg-accent";

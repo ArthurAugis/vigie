@@ -82,8 +82,11 @@
   ::-webkit-search-cancel-button {
     cursor: pointer;
   }
-  :disabled {
+  :disabled,
+  label:has(:disabled) {
     cursor: not-allowed;
+  }
+  :disabled {
     opacity: 0.55;
   }
   [aria-busy="true"] {

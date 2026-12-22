@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Button, Logo, Notice, Skeleton } from "../ui";
 import { Errors } from "./Errors";
 import { Login } from "./Login";
+import { MyStatus } from "./MyStatus";
 import { useRoute } from "./route";
 import { ServerDetail } from "./ServerDetail";
 import { Servers } from "./Servers";
@@ -13,6 +14,7 @@ import { serviceViews, useOverview } from "./store";
 const TABS = [
   ["/admin", "Servers"],
   ["/admin/services", "Services"],
+  ["/admin/status", "My status"],
   ["/admin/errors", "Errors"],
   ["/admin/settings", "Settings"],
 ] as const;
@@ -61,6 +63,7 @@ export default function Admin() {
         />
       );
     } else if (page === "services") content = <Services services={services} nodes={nodes} reload={reload} />;
+    else if (page === "status") content = <MyStatus services={services} nodes={nodes} reload={reload} />;
     else if (page === "errors") content = <Errors errors={overview.recent_errors} />;
     else if (page === "settings") content = <Settings overview={overview} reload={reload} />;
     else content = <Servers overview={overview} services={services} />;
@@ -83,7 +86,7 @@ export default function Admin() {
                 key={path}
                 href={path}
                 aria-current={tab === path ? "page" : undefined}
-                className="border-b-2 border-transparent px-3 py-3.5 text-sm text-ink-2 hover:text-ink aria-[current]:border-accent aria-[current]:text-ink"
+                className="whitespace-nowrap border-b-2 border-transparent px-3 py-3.5 text-sm text-ink-2 hover:text-ink aria-[current]:border-accent aria-[current]:text-ink"
               >
                 {label}
               </a>
