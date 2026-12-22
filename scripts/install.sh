@@ -136,11 +136,11 @@ configure_hub() {
 listen = "$LISTEN"
 # To be copied to every monitored server.
 agent_token = "$token"
+# First account only: users are then managed in the panel, under Settings.
 admin_user = "$ADMIN"
 admin_password_hash = "$hash"
 
-[alerts]
-# discord_webhook = "https://discord.com/api/webhooks/..."
+# Discord alerts, thresholds, history, users and websites are set in the panel.
 EOF
     chown root:vigie "$TMP/hub.toml"
     chmod 640 "$TMP/hub.toml"
@@ -179,7 +179,8 @@ server_name = "$NAME"
 hub_url = "$HUB"
 token = "$token"
 
-# Docker, PM2 and Pterodactyl are detected automatically. Declare a website like this:
+# Docker, PM2 and Pterodactyl are detected automatically, websites are added in the panel.
+# To expect an exact status code or change the interval, declare a website here:
 # [[http_checks]]
 # name = "Main site"
 # url = "https://example.com"
@@ -410,7 +411,7 @@ main() {
         install_role hub
         say ""
         say "The hub listens locally. Put an HTTPS proxy in front of it, then open /admin."
-        say "Key for the agents: agent_token in $CONF/hub.toml"
+        say "Everything else is set there, including how to add servers."
         ;;
     agent) install_role agent ;;
     update)

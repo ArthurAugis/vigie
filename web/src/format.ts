@@ -17,6 +17,8 @@ export function bytes(value: number): string {
 
 export const rate = (value: number) => `${bytes(value)}/s`;
 export const percent = (value: number) => `${integer.format(value)}%`;
+/** One decimal below 10%, where most services are. */
+export const share = (value: number) => `${(value < 10 ? decimal : integer).format(value)}%`;
 /** Rounded down: 99.999% must not be shown as "100%". */
 export const uptime = (ratio: number) => `${precise.format(Math.floor(ratio * 10000) / 100)}%`;
 export const count = (value: number) => integer.format(value);

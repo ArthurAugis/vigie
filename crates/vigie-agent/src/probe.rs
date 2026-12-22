@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use rustls::{CertificateError, ClientConfig, pki_types::ServerName};
 use tokio::{
     sync::watch,
+    task::JoinSet,
     time::{MissedTickBehavior, timeout},
 };
 use tokio_rustls::TlsConnector;
@@ -20,17 +21,47 @@ use crate::client::unix_now;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const SECONDS_PER_DAY: i64 = 86_400;
 
-pub async fn run(
+/// A set of probes. Dropping it stops them.
+pub struct Probes {
+    pub results: watch::Receiver<Vec<Option<HttpResult>>>,
+    _tasks: JoinSet<()>,
+}
+
+pub fn start(checks: Vec<HttpCheck>, tls: &Arc<ClientConfig>, managed: bool) -> Probes {
+    let (tx, results) = watch::channel(vec![None; checks.len()]);
+    let tx = Arc::new(tx);
+    let mut tasks = JoinSet::new();
+    for (index, check) in checks.into_iter().enumerate() {
+        let (tx, tls) = (tx.clone(), tls.clone());
+        tasks.spawn(crate::supervise("probe", move || {
+            run(tx.clone(), index, check.clone(), tls.clone(), managed)
+        }));
+    }
+    Probes {
+        results,
+        _tasks: tasks,
+    }
+}
+
+async fn run(
     tx: Arc<watch::Sender<Vec<Option<HttpResult>>>>,
     index: usize,
     check: HttpCheck,
     tls: Arc<ClientConfig>,
+    managed: bool,
 ) -> Result<()> {
     let mut interval = tokio::time::interval(Duration::from_secs(check.interval_sec));
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let result = probe(&check, &tls).await;
+        // The set was dropped: aborting the supervisor does not reach this task.
+        if tx.is_closed() {
+            return Ok(());
+        }
+        let result = HttpResult {
+            managed,
+            ..probe(&check, &tls).await
+        };
         tx.send_modify(|results| {
             if let Some(slot) = results.get_mut(index) {
                 *slot = Some(result);
@@ -47,10 +78,16 @@ async fn probe(check: &HttpCheck, tls: &Arc<ClientConfig>) -> HttpResult {
         .context("timed out")
         .flatten();
     let (status_code, error) = match outcome {
-        Ok(Some(code)) if code != check.expected_status => (
-            Some(code),
-            Some(format!("status {code}, expected {}", check.expected_status)),
-        ),
+        Ok(Some(code)) => {
+            let error = match check.expected_status {
+                Some(expected) if code != expected => {
+                    Some(format!("status {code}, expected {expected}"))
+                }
+                None if code >= 400 => Some(format!("status {code}")),
+                _ => None,
+            };
+            (Some(code), error)
+        }
         Ok(code) => (code, None),
         Err(e) => (None, Some(format!("{e:#}"))),
     };
@@ -62,6 +99,7 @@ async fn probe(check: &HttpCheck, tls: &Arc<ClientConfig>) -> HttpResult {
         ssl_days_left,
         ok: error.is_none(),
         error,
+        managed: false,
     }
 }
 
@@ -205,10 +243,14 @@ mod tests {
     }
 
     async fn run_probe(url: &str) -> HttpResult {
+        run_expecting(url, Some(200)).await
+    }
+
+    async fn run_expecting(url: &str, expected_status: Option<u16>) -> HttpResult {
         let check = HttpCheck {
             name: "test".to_owned(),
             url: Url::parse(url).unwrap(),
-            expected_status: 200,
+            expected_status,
             interval_sec: 1,
         };
         probe(&check, &http::tls_config().unwrap()).await
@@ -224,6 +266,8 @@ mod tests {
                 "HTTP/1.1 200 OK\r\n\r\n",
                 "HTTP/1.1 503 X\r\n\r\n",
                 "SSH-2.0-OpenSSH\r\n",
+                "HTTP/1.1 301 X\r\n\r\n",
+                "HTTP/1.1 404 X\r\n\r\n",
             ] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = [0; 1024];
@@ -242,6 +286,10 @@ mod tests {
         assert!(!down.ok && down.status_code == Some(503), "{down:?}");
         let other = run_probe(&format!("http://{address}/")).await;
         assert!(!other.ok && other.status_code.is_none(), "{other:?}");
+        let redirect = run_expecting(&format!("http://{address}/"), None).await;
+        assert!(redirect.ok, "{redirect:?}");
+        let missing = run_expecting(&format!("http://{address}/"), None).await;
+        assert_eq!(missing.error.as_deref(), Some("status 404"));
         let tcp = run_probe(&format!("tcp://{address}")).await;
         assert!(tcp.ok && tcp.status_code.is_none(), "{tcp:?}");
 

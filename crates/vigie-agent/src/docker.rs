@@ -20,6 +20,8 @@ use vigie_common::{
     protocol::{AllowedAction, ManagedService, ServiceKind, ServiceStatus},
 };
 
+use crate::pterodactyl::Names;
+
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PARALLEL_REQUESTS: usize = 8;
 
@@ -29,6 +31,7 @@ type CpuCounters = HashMap<String, (u64, u64)>;
 pub async fn run(
     tx: watch::Sender<Vec<ManagedService>>,
     discover: Autodiscover,
+    names: watch::Receiver<Names>,
     interval: Duration,
 ) -> Result<()> {
     let mut previous = CpuCounters::new();
@@ -47,8 +50,16 @@ pub async fn run(
             }
         }
         let services = match result {
-            Ok((services, counters)) => {
+            Ok((mut services, counters)) => {
                 previous = counters;
+                let names = names.borrow();
+                for service in &mut services {
+                    if service.kind == ServiceKind::Pterodactyl
+                        && let Some(name) = names.get(&service.id)
+                    {
+                        service.name.clone_from(name);
+                    }
+                }
                 services
             }
             Err(_) => Vec::new(),

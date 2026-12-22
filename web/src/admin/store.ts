@@ -119,6 +119,10 @@ export function useOverview() {
 
 export interface ServiceView extends Service {
   state: State;
+  /** Name to display: the chosen one, otherwise the detected one. */
+  title: string;
+  /** Capacity of the server, to put the usage in proportion. */
+  host?: { cores: number; ram: number };
   live?: ManagedService;
   http?: HttpResult;
 }
@@ -127,9 +131,12 @@ export interface ServiceView extends Service {
 export function serviceViews(overview: Overview): ServiceView[] {
   const live = new Map<string, ManagedService>();
   const http = new Map<string, HttpResult>();
+  const hosts = new Map<string, ServiceView["host"]>();
   const online = new Set<string>();
   for (const node of overview.nodes) {
     if (node.status !== "offline") online.add(node.id);
+    const system = node.latest?.system;
+    if (system) hosts.set(node.id, { cores: system.cpu_per_core.length, ram: system.ram_total });
     node.latest?.services.forEach((s) => live.set(managedId(node.id, s), s));
     node.latest?.http_results.forEach((h) => http.set(httpId(node.id, h.name), h));
   }
@@ -139,6 +146,8 @@ export function serviceViews(overview: Overview): ServiceView[] {
     const status = managed?.status ?? (check && (check.ok ? "running" : "errored")) ?? service.status;
     return {
       ...service,
+      title: service.public_label ?? managed?.name ?? service.name,
+      host: hosts.get(service.node_id),
       state: online.has(service.node_id) ? status : "unknown",
       live: managed,
       http: check,

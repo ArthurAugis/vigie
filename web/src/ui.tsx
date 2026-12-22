@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 const PATHS = {
   ok: "M8 12.500l2.700 2.700L16 9.500",
@@ -46,6 +46,7 @@ const STATES = {
   stopped: ["stopped", "muted", "Stopped"],
   errored: ["down", "critical", "Failed"],
   unknown: ["unknown", "muted", "Unknown"],
+  pending: ["unknown", "muted", "Checking…"],
 } as const;
 
 export type State = keyof typeof STATES;
@@ -103,26 +104,26 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 export function Meter({ label, value, text }: { label: string; value: number; text: string }) {
   const fill = value >= 90 ? "bg-fill-critical" : value >= 75 ? "bg-fill-warning" : "bg-accent";
   return (
-    <div className="min-w-0">
-      <div className="flex justify-between gap-2 text-sm">
+    <span className="block min-w-0">
+      <span className="flex justify-between gap-2 text-sm">
         <span className="truncate text-ink-2">{label}</span>
         <span className="whitespace-nowrap tabular-nums">{text}</span>
-      </div>
-      <div
+      </span>
+      <span
         role="meter"
         aria-label={label}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(value)}
         aria-valuetext={text}
-        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-raised"
+        className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-raised"
       >
-        <div
-          className={`h-full rounded-full transition-[width] duration-200 ${fill}`}
+        <span
+          className={`block h-full rounded-full transition-[width] duration-200 ${fill}`}
           style={{ width: `${Math.min(100, value)}%` }}
         />
-      </div>
-    </div>
+      </span>
+    </span>
   );
 }
 
@@ -153,5 +154,37 @@ export function Logo() {
       <img src="/favicon.svg" alt="" width={24} height={24} />
       Vigie
     </span>
+  );
+}
+
+/** Two clicks, without a modal; the request cancels itself after 5 s. */
+export function ConfirmButton({
+  label,
+  confirm,
+  disabled,
+  onConfirm,
+}: {
+  label: string;
+  confirm: string;
+  disabled?: boolean;
+  onConfirm: () => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 5000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  return (
+    <Button
+      variant={armed ? "danger" : "quiet"}
+      disabled={disabled}
+      onClick={() => {
+        if (armed) onConfirm();
+        setArmed(!armed);
+      }}
+    >
+      {armed ? confirm : label}
+    </Button>
   );
 }

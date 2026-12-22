@@ -19,5 +19,5 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1.45"
 url = "2.5.9"
-vigie-common = { version = "0.1.0", path = "../vigie-common" }
+vigie-common = { version = "0.2.0", path = "../vigie-common" }
 

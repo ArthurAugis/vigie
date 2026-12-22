@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, nodePath, type MetricPoint, type Node } from "../api";
 import { ago, bytes, load, percent, rate, ratio } from "../format";
-import { Button, Meter, Notice, Skeleton, Status } from "../ui";
+import { Button, ConfirmButton, Meter, Notice, Skeleton, Status } from "../ui";
 import { Chart, RANGES, type Range } from "./Chart";
 import { navigate } from "./route";
-import { ConfirmButton, ServiceList } from "./Services";
+import { ServiceGroups } from "./Services";
 import type { ServiceView } from "./store";
 
 const REFRESH_MS = { "1h": 10_000, "24h": 60_000, "7d": 300_000 };
@@ -94,7 +94,7 @@ export function ServerDetail({ node, services, reload }: Props) {
 
       <section>
         <h2 className="mb-3 text-lg">Services</h2>
-        <ServiceList services={services} reload={reload} showNode={false} />
+        <ServiceGroups services={services} reload={reload} showNode={false} />
       </section>
 
       {node.status === "offline" && (

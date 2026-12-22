@@ -129,7 +129,7 @@ async fn full_stack() {
     let hash = vigie_hub::hash_password(PASSWORD).unwrap();
     let (discord, mut notifications) = fake_discord().await;
     let mut config = HubConfig::parse(&format!(
-        "[hub]\nagent_token = \"{TOKEN}\"\nadmin_user = \"admin\"\nadmin_password_hash = \"{hash}\"\n[alerts]\ndiscord_webhook = \"http://{discord}/hook\"\ngrace_sec = 1\nram_percent = 100\ndisk_percent = 100\ncpu_percent = 100"
+        "[hub]\nagent_token = \"{TOKEN}\"\nadmin_user = \"admin\"\nadmin_password_hash = \"{hash}\"\n[alerts]\ngrace_sec = 1\nram_percent = 100\ndisk_percent = 100\ncpu_percent = 100"
     ))
     .unwrap();
     config.database = dir.join("vigie.db");
@@ -148,6 +148,13 @@ async fn full_stack() {
         ("PATCH", "/api/admin/services/x"),
         ("POST", "/api/admin/services/x/action"),
         ("DELETE", "/api/admin/nodes/x"),
+        ("PUT", "/api/admin/settings"),
+        ("GET", "/api/admin/agent-token"),
+        ("POST", "/api/admin/websites"),
+        ("DELETE", "/api/admin/websites/x"),
+        ("POST", "/api/admin/users"),
+        ("DELETE", "/api/admin/users/1"),
+        ("PUT", "/api/admin/account"),
         ("PUT", "/api/admin/maintenance"),
         ("POST", "/api/admin/alerts/test"),
         ("POST", "/api/admin/totp/setup"),
@@ -192,6 +199,30 @@ async fn full_stack() {
         .unwrap();
     assert!(set_cookie.contains("HttpOnly; Secure; SameSite=Strict"));
     client.cookie = set_cookie.split(';').next().unwrap().to_owned();
+
+    // Settings changed from the panel, the webhook being a secret.
+    let settings = "/api/admin/settings";
+    assert_eq!(
+        client.send("POST", "/api/admin/alerts/test", "").await.0,
+        502
+    );
+    for bad in [
+        r#"{"discord_webhook":"http://example.com/hook"}"#,
+        r#"{"discord_webhook":"nonsense"}"#,
+        r#"{"cpu_percent":0}"#,
+        r#"{"grace_sec":3601}"#,
+        r#"{"retention_days":0}"#,
+    ] {
+        assert_eq!(client.send("PUT", settings, bad).await.0, 422, "{bad}");
+    }
+    let hook = format!(r#"{{"discord_webhook":"http://{discord}/hook","retention_days":30}}"#);
+    assert_eq!(client.send("PUT", settings, &hook).await.0, 204);
+    let overview = client.get("/api/admin/overview").await;
+    assert_eq!(overview["settings"]["webhook_set"], true);
+    assert_eq!(overview["settings"]["retention_days"], 30);
+    assert_eq!(overview["settings"]["grace_sec"], 1);
+    assert!(!overview.to_string().contains("/hook"));
+    assert_eq!(client.get("/api/admin/agent-token").await["token"], TOKEN);
 
     // Live stream, opened before the agent arrives.
     let mut request = format!("ws://{hub}/ws/admin")
@@ -311,6 +342,40 @@ url = "tcp://127.0.0.1:1"
             .0,
         404
     );
+
+    // Website added from the panel: probed by the agent, then forgotten for good.
+    let website = format!(r#"{{"node_id":"srv","url":"http://{hub}/api/public/status?a=1"}}"#);
+    let websites = "/api/admin/websites";
+    assert_eq!(client.send("POST", websites, &website).await.0, 201);
+    assert_eq!(client.send("POST", websites, &website).await.0, 409);
+    for (body, status) in [
+        (r#"{"node_id":"none","url":"example.com"}"#, 404),
+        (r#"{"node_id":"srv","url":"file:///etc/passwd"}"#, 422),
+    ] {
+        assert_eq!(client.send("POST", websites, body).await.0, status);
+    }
+    let id = format!("srv:http:{hub}/api/public/status");
+    let find = |o: &Value| {
+        let services = o["services"].as_array().unwrap();
+        services.iter().find(|s| s["id"] == id.as_str()).cloned()
+    };
+    let overview = client
+        .overview_until(|o| find(o).is_some_and(|s| s["status"] == "running"))
+        .await;
+    assert_eq!(find(&overview).unwrap()["is_removable"], true);
+    assert_eq!(overview["services"][1]["is_removable"], false);
+    let path = |id: &str| format!("{websites}/{}", id.replace(':', "%3A").replace('/', "%2F"));
+    assert_eq!(client.send("DELETE", &path(&id), "").await.0, 204);
+    assert_eq!(client.send("DELETE", &path(&id), "").await.0, 404);
+    assert_eq!(
+        client.send("DELETE", &path("srv:http:dead"), "").await.0,
+        404
+    );
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let overview = client.get("/api/admin/overview").await;
+    assert!(find(&overview).is_none());
+    let checks = &overview["nodes"][0]["latest"]["http_results"];
+    assert_eq!(checks.as_array().unwrap().len(), 2);
 
     // Alert on the failing probe, then loss of the agent.
     assert_eq!(
@@ -435,6 +500,70 @@ url = "tcp://127.0.0.1:1"
             .0,
         204
     );
+
+    // Accounts: every change requires the current password.
+    let users = "/api/admin/users";
+    let new_user = |name: &str, password: &str, current: &str| {
+        format!(r#"{{"username":"{name}","password":"{password}","current_password":"{current}"}}"#)
+    };
+    let second = "another long password";
+    for (body, status) in [
+        (new_user("bob", second, "wrong"), 403),
+        (new_user("bob", "short", PASSWORD), 422),
+        (new_user("  ", second, PASSWORD), 422),
+        (new_user("ADMIN", second, PASSWORD), 409),
+        (new_user("bob", second, PASSWORD), 201),
+    ] {
+        assert_eq!(client.send("POST", users, &body).await.0, status, "{body}");
+    }
+    let account = |name: &str, new: &str, current: &str| {
+        format!(r#"{{"username":"{name}","new_password":{new},"current_password":"{current}"}}"#)
+    };
+    for (body, status) in [
+        (account("arthur", "null", "wrong"), 403),
+        (account("bob", "null", PASSWORD), 409),
+        (account("arthur", "null", PASSWORD), 204),
+    ] {
+        let sent = client.send("PUT", "/api/admin/account", &body).await;
+        assert_eq!(sent.0, status, "{body}");
+    }
+    let overview = client.get("/api/admin/overview").await;
+    assert_eq!(overview["users"][0]["username"], "arthur");
+    assert_eq!(overview["users"][0]["id"], overview["user_id"]);
+    assert!(!overview["users"].to_string().contains("argon2"));
+    let own = format!("{users}/{}", overview["user_id"]);
+    assert_eq!(client.send("DELETE", &own, "").await.0, 409);
+
+    let sign_in = async |name: &str, password: &str| {
+        let sent = client
+            .send("POST", "/api/auth/login", &login(name, password))
+            .await;
+        let cookie = sent.1.lines().find_map(|l| l.strip_prefix("set-cookie: "));
+        let cookie = cookie.map(|c| c.split(';').next().unwrap().to_owned());
+        (sent.0, cookie.unwrap_or_default())
+    };
+    assert_eq!(sign_in("admin", PASSWORD).await.0, 401);
+    let elsewhere = Client {
+        hub,
+        cookie: sign_in("arthur", PASSWORD).await.1,
+    };
+    let bob = Client {
+        hub,
+        cookie: sign_in("Bob", second).await.1,
+    };
+    elsewhere.get("/api/admin/overview").await;
+    bob.get("/api/admin/overview").await;
+    // A new password closes the other sessions of the account, a deletion closes them all.
+    let body = account("arthur", r#""yet another password""#, PASSWORD);
+    let changed = client.send("PUT", "/api/admin/account", &body).await;
+    assert_eq!(changed.0, 204);
+    let closed = |c: (u16, String, Value)| assert_eq!(c.0, 401);
+    closed(elsewhere.send("GET", "/api/admin/overview", "").await);
+    let bob_path = format!("{users}/{}", overview["users"][1]["id"]);
+    bob.get("/api/admin/overview").await;
+    assert_eq!(client.send("DELETE", &bob_path, "").await.0, 204);
+    closed(bob.send("GET", "/api/admin/overview", "").await);
+    assert_eq!(sign_in("bob", second).await.0, 401);
 
     assert_eq!(client.send("POST", "/api/auth/logout", "").await.0, 204);
     assert_eq!(client.send("GET", "/api/admin/overview", "").await.0, 401);

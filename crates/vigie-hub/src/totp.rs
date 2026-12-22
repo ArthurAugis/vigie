@@ -1,26 +1,19 @@
 //! One-time codes (RFC 6238): SHA-1, 6 digits, 30 seconds.
 
 use aws_lc_rs::hmac;
-use sqlx::SqlitePool;
 use subtle::ConstantTimeEq;
 
-use crate::db;
+use crate::api::ApiError;
 
-/// Key in hexadecimal in `admin_config`.
-pub const SETTING: &str = "totp_key";
 const PERIOD: u64 = 30;
 
-pub async fn key(db: &SqlitePool) -> sqlx::Result<Option<Vec<u8>>> {
-    let Some(hex) = db::setting(db, SETTING).await? else {
-        return Ok(None);
-    };
-    let key: Option<Vec<u8>> = (0..hex.len())
+/// An unreadable key must block the login, not disable the protection.
+pub fn from_hex(hex: &str) -> Result<Vec<u8>, ApiError> {
+    (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-        .collect();
-    // An unreadable key must block the login, not disable the protection.
-    key.map(Some)
-        .ok_or_else(|| sqlx::Error::Decode("unreadable TOTP key".into()))
+        .collect::<Option<_>>()
+        .ok_or_else(|| ApiError::internal("unreadable TOTP key"))
 }
 
 pub fn generate_key() -> Result<Vec<u8>, getrandom::Error> {

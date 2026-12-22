@@ -3,10 +3,10 @@
 use std::{fmt::Display, sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{
         Path, Query, State, WebSocketUpgrade,
-        ws::{Message, Utf8Bytes, WebSocket},
+        ws::{Message, WebSocket},
     },
     http::StatusCode,
     middleware::from_fn_with_state,
@@ -23,7 +23,13 @@ use tokio::{
 use tracing::error;
 use vigie_common::protocol::{AllowedAction, HubCommand, ServiceKind};
 
-use crate::{Hub, NodeError, PendingAction, Telemetry, auth, db, lock, random_id, totp, unix_now};
+use crate::{
+    Hub, NodeError, PendingAction, Telemetry,
+    auth::{self, CurrentUser},
+    db, lock, random_id, settings, totp, unix_now,
+    users::{self, User},
+    websites,
+};
 
 /// Longer than the agent's timeouts: 30 s per PM2 command, and it chains two.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(75);
@@ -72,6 +78,13 @@ pub fn router(hub: &Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/api/admin/nodes/{id}/metrics", get(metrics))
         .route("/api/admin/services/{id}", patch(update_service))
         .route("/api/admin/services/{id}/action", post(service_action))
+        .route("/api/admin/websites", post(websites::create))
+        .route("/api/admin/websites/{id}", delete(websites::delete))
+        .route("/api/admin/users", post(users::create))
+        .route("/api/admin/users/{id}", delete(users::delete))
+        .route("/api/admin/account", put(users::update))
+        .route("/api/admin/settings", put(settings::update))
+        .route("/api/admin/agent-token", get(agent_token))
         .route("/api/admin/maintenance", put(set_maintenance))
         .route("/api/admin/alerts/test", post(test_alert))
         .route("/api/admin/totp/setup", post(totp_setup))
@@ -105,6 +118,8 @@ struct Service {
     is_public: bool,
     public_label: Option<String>,
     updated_at: i64,
+    /// Website added in the panel, hence removable.
+    is_removable: bool,
 }
 
 #[derive(Serialize, FromRow)]
@@ -126,19 +141,26 @@ struct Overview {
     incidents: Vec<Incident>,
     recent_errors: Vec<NodeError>,
     maintenance: Option<String>,
-    totp_enabled: bool,
-    alerts_enabled: bool,
+    settings: settings::Visible,
+    /// Account of the reader, among `users`.
+    user_id: i64,
+    users: Vec<User>,
 }
 
-async fn overview(State(hub): State<Arc<Hub>>) -> Result<Json<Overview>, ApiError> {
+async fn overview(
+    State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Json<Overview>, ApiError> {
     let mut nodes: Vec<Node> = sqlx::query_as(
         "SELECT id, name, hostname, os_info, last_seen_at, created_at FROM nodes ORDER BY name",
     )
     .fetch_all(&hub.db)
     .await?;
     let services = sqlx::query_as(
-        "SELECT id, node_id, kind, name, status, is_public, public_label, updated_at
-         FROM monitored_services ORDER BY node_id, kind, name",
+        "SELECT id, node_id, kind, name, status, is_public, public_label, updated_at,
+             EXISTS (SELECT 1 FROM websites w WHERE s.kind = 'http'
+                 AND w.node_id = s.node_id AND w.name = s.name) AS is_removable
+         FROM monitored_services s ORDER BY node_id, kind, name",
     )
     .fetch_all(&hub.db)
     .await?;
@@ -150,7 +172,7 @@ async fn overview(State(hub): State<Arc<Hub>>) -> Result<Json<Overview>, ApiErro
     .await?;
 
     let maintenance = db::setting(&hub.db, MAINTENANCE).await?;
-    let totp_enabled = totp::key(&hub.db).await?.is_some();
+    let users = users::list(&hub.db).await?;
 
     // Memory is authoritative for node status; the database can lag by 30 s.
     let live = hub.live();
@@ -169,8 +191,9 @@ async fn overview(State(hub): State<Arc<Hub>>) -> Result<Json<Overview>, ApiErro
         incidents,
         recent_errors,
         maintenance,
-        totp_enabled,
-        alerts_enabled: hub.config.alerts.discord_webhook.is_some(),
+        settings: lock(&hub.settings).clone().into(),
+        user_id: user.id,
+        users,
     }))
 }
 
@@ -390,8 +413,14 @@ async fn set_maintenance(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Apart from the overview: only sent when a server is being added.
+async fn agent_token(State(hub): State<Arc<Hub>>) -> Json<Value> {
+    Json(json!({ "token": hub.config.agent_token }))
+}
+
 async fn test_alert(State(hub): State<Arc<Hub>>) -> Result<StatusCode, ApiError> {
-    match hub.notifier.test().await {
+    let webhook = lock(&hub.settings).alerts.discord_webhook.clone();
+    match hub.notifier.test(webhook.as_ref()).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}"))),
     }
@@ -409,61 +438,74 @@ fn invalid_code() -> ApiError {
     )
 }
 
-async fn totp_setup(State(hub): State<Arc<Hub>>) -> Result<Json<Value>, ApiError> {
-    if totp::key(&hub.db).await?.is_some() {
+async fn totp_setup(
+    State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Json<Value>, ApiError> {
+    let account = users::by_id(&hub.db, user.id).await?;
+    if account.totp_key.is_some() {
         return Err(ApiError::new(StatusCode::CONFLICT, "2FA already enabled"));
     }
     let key = totp::generate_key().map_err(ApiError::internal)?;
     let secret = totp::base32(&key);
-    let uri = totp::uri(&secret, &hub.config.admin_user);
-    *lock(&hub.totp_setup) = Some(key);
+    let uri = totp::uri(&secret, &account.username);
+    lock(&hub.totp_setup).insert(user.id, key);
     Ok(Json(json!({ "secret": secret, "uri": uri })))
 }
 
 async fn totp_enable(
     State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
     Json(request): Json<TotpCode>,
 ) -> Result<StatusCode, ApiError> {
-    let Some(key) = lock(&hub.totp_setup).clone() else {
+    let Some(key) = lock(&hub.totp_setup).get(&user.id).cloned() else {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "start the 2FA setup again",
         ));
     };
-    if !hub.sessions.accept_code(&key, &request.code) {
+    if !hub.sessions.accept_code(user.id, &key, &request.code) {
         return Err(invalid_code());
     }
-    db::set_setting(&hub.db, totp::SETTING, &totp::hex(&key)).await?;
-    *lock(&hub.totp_setup) = None;
+    users::set_totp_key(&hub.db, user.id, Some(&totp::hex(&key))).await?;
+    lock(&hub.totp_setup).remove(&user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Requires a code: a stolen session is not enough to remove the protection.
 async fn totp_disable(
     State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
     Json(request): Json<TotpCode>,
 ) -> Result<StatusCode, ApiError> {
-    if let Some(key) = totp::key(&hub.db).await? {
-        if !hub.sessions.accept_code(&key, &request.code) {
+    if let Some(key) = users::by_id(&hub.db, user.id).await?.totp_key {
+        let key = totp::from_hex(&key)?;
+        if !hub.sessions.accept_code(user.id, &key, &request.code) {
             tokio::time::sleep(Duration::from_secs(1)).await;
             return Err(invalid_code());
         }
-        db::set_setting(&hub.db, totp::SETTING, "").await?;
+        users::set_totp_key(&hub.db, user.id, None).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn events(State(hub): State<Arc<Hub>>, ws: WebSocketUpgrade) -> Response {
-    let events = hub.events.subscribe();
+async fn events(
+    State(hub): State<Arc<Hub>>,
+    Extension(user): Extension<CurrentUser>,
+    ws: WebSocketUpgrade,
+) -> Response {
     // Nothing is expected from the browser.
     ws.max_message_size(1024)
-        .on_upgrade(move |socket| forward(socket, events))
+        .on_upgrade(move |socket| forward(socket, hub, user))
 }
 
-async fn forward(mut socket: WebSocket, mut events: broadcast::Receiver<Utf8Bytes>) {
+async fn forward(mut socket: WebSocket, hub: Arc<Hub>, user: CurrentUser) {
+    let mut events = hub.events.subscribe();
     loop {
         tokio::select! {
             event = events.recv() => match event {
+                // Logged out, expired or deleted account.
+                Ok(_) if hub.sessions.user(&user.session).is_none() => return,
                 Ok(json) => {
                     let sent = timeout(SEND_TIMEOUT, socket.send(Message::Text(json))).await;
                     if !matches!(sent, Ok(Ok(()))) {

@@ -46,6 +46,10 @@ export default function Admin() {
     content = <Button onClick={reload}>Retry</Button>;
   } else {
     const services = serviceViews(overview);
+    // Online servers first: the first one is offered to check new websites.
+    const nodes = overview.nodes
+      .toSorted((a, b) => Number(a.status === "offline") - Number(b.status === "offline"))
+      .map((node) => node.id);
     const node = page === "servers" ? overview.nodes.find((n) => n.id === decodeURIComponent(id)) : undefined;
     if (node) {
       content = (
@@ -56,7 +60,7 @@ export default function Admin() {
           reload={reload}
         />
       );
-    } else if (page === "services") content = <Services services={services} reload={reload} />;
+    } else if (page === "services") content = <Services services={services} nodes={nodes} reload={reload} />;
     else if (page === "errors") content = <Errors errors={overview.recent_errors} />;
     else if (page === "settings") content = <Settings overview={overview} reload={reload} />;
     else content = <Servers overview={overview} services={services} />;

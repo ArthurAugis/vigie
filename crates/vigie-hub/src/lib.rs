@@ -5,16 +5,32 @@ mod assets;
 mod auth;
 mod db;
 mod public;
+mod settings;
 mod totp;
+mod users;
+mod websites;
 
 pub use auth::hash_password;
 
 /// Fallback if the phone is lost. Returns `false` if 2FA was not enabled.
-pub async fn disable_totp(config: &HubConfig) -> Result<bool> {
-    let db = db::open(&config.database).await?;
-    let enabled = db::setting(&db, totp::SETTING).await?.is_some();
-    db::set_setting(&db, totp::SETTING, "").await?;
-    Ok(enabled)
+pub async fn disable_totp(config: &HubConfig, username: Option<&str>) -> Result<bool> {
+    let db = users::open(config).await?;
+    let account = users::select(&db, username).await?;
+    users::set_totp_key(&db, account.id, None).await?;
+    Ok(account.totp_key.is_some())
+}
+
+/// Fallback if a password is lost. Returns the username.
+pub async fn set_password(
+    config: &HubConfig,
+    username: Option<&str>,
+    password: &str,
+) -> Result<String> {
+    let hash = hash_password(password)?;
+    let db = users::open(config).await?;
+    let account = users::select(&db, username).await?;
+    users::set_password(&db, account.id, &hash).await?;
+    Ok(account.username)
 }
 
 use std::{
@@ -53,8 +69,9 @@ struct Hub {
     errors: Mutex<VecDeque<NodeError>>,
     /// Actions waiting for their `ActionResult`, by `request_id`.
     pending: Mutex<HashMap<String, PendingAction>>,
-    /// Proposed TOTP key, waiting for a first valid code.
-    totp_setup: Mutex<Option<Vec<u8>>>,
+    /// Proposed TOTP keys, waiting for a first valid code, by account.
+    totp_setup: Mutex<HashMap<i64, Vec<u8>>>,
+    settings: Mutex<settings::Settings>,
     notifier: alerts::Notifier,
     /// JSON events for the browsers.
     events: broadcast::Sender<Utf8Bytes>,
@@ -63,6 +80,7 @@ struct Hub {
 
 struct LiveNode {
     connection: u64,
+    agent_version: String,
     commands: mpsc::Sender<HubCommand>,
     status: &'static str,
     latest: Option<Telemetry>,
@@ -146,9 +164,10 @@ pub async fn run(config: HubConfig) -> Result<()> {
 }
 
 pub async fn serve(config: HubConfig, listener: TcpListener) -> Result<()> {
-    let db = db::open(&config.database).await?;
+    let db = users::open(&config).await?;
     db::reset_node_status(&db).await?;
-    let notifier = alerts::Notifier::start(config.alerts.discord_webhook.clone())?;
+    let settings = settings::load(&db, &config).await?;
+    let notifier = alerts::Notifier::start()?;
     let hub = Arc::new(Hub {
         config,
         db,
@@ -157,6 +176,7 @@ pub async fn serve(config: HubConfig, listener: TcpListener) -> Result<()> {
         errors: Mutex::default(),
         pending: Mutex::default(),
         totp_setup: Mutex::default(),
+        settings: Mutex::new(settings),
         notifier,
         events: broadcast::channel(64).0,
         next_connection: AtomicU64::new(0),
@@ -179,7 +199,8 @@ pub async fn serve(config: HubConfig, listener: TcpListener) -> Result<()> {
 
 async fn purge_loop(hub: Arc<Hub>) {
     loop {
-        let cutoff = unix_now() - i64::from(hub.config.retention_days) * 86_400;
+        let days = lock(&hub.settings).retention_days;
+        let cutoff = unix_now() - i64::from(days) * 86_400;
         // A service stopped long ago but still reported by its agent is kept.
         let reported: HashSet<String> = hub
             .live()

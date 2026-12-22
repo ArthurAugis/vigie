@@ -36,6 +36,17 @@ pub enum HubCommand {
         target_id: String,
         action: AllowedAction,
     },
+    /// Complete list, sent on every connection and after every change. Since 0.2.0.
+    SetWebsites {
+        websites: Vec<Website>,
+    },
+}
+
+/// Website added in the administration panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Website {
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +153,9 @@ pub struct HttpResult {
     pub ssl_days_left: Option<i64>,
     pub ok: bool,
     pub error: Option<String>,
+    /// Comes from the hub, not from `agent.toml`.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

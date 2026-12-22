@@ -62,10 +62,14 @@ export interface Service {
   node_id: string;
   kind: ManagedKind | "http";
   name: string;
-  status: ServiceStatus;
+  /** `pending`: website added a moment ago, not probed yet. */
+  status: ServiceStatus | "pending";
   is_public: boolean;
+  /** Name chosen by an administrator, shown everywhere. */
   public_label: string | null;
   updated_at: number;
+  /** Website added in the panel. */
+  is_removable: boolean;
 }
 
 export interface Incident {
@@ -89,14 +93,32 @@ export interface NodeError extends ErrorLog {
   node_id: string;
 }
 
+export interface User {
+  id: number;
+  username: string;
+  totp_enabled: boolean;
+  created_at: number;
+}
+
+export interface HubSettings {
+  /** The address itself never leaves the hub. */
+  webhook_set: boolean;
+  grace_sec: number;
+  cpu_percent: number;
+  ram_percent: number;
+  disk_percent: number;
+  retention_days: number;
+}
+
 export interface Overview {
   nodes: Node[];
   services: Service[];
   incidents: Incident[];
   recent_errors: NodeError[];
   maintenance: string | null;
-  totp_enabled: boolean;
-  alerts_enabled: boolean;
+  settings: HubSettings;
+  user_id: number;
+  users: User[];
 }
 
 export interface MetricPoint {

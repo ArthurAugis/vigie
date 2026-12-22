@@ -1,6 +1,7 @@
-import type { Incident, Node, Overview } from "../api";
+import { useState } from "react";
+import { api, errorMessage, type Incident, type Node, type Overview } from "../api";
 import { ago, bytes, count, percent, rate, ratio } from "../format";
-import { Meter, Status, StatusIcon } from "../ui";
+import { Button, Meter, Notice, Status, StatusIcon } from "../ui";
 import type { ServiceView } from "./store";
 
 export function Servers({ overview, services }: { overview: Overview; services: ServiceView[] }) {
@@ -41,7 +42,7 @@ function IncidentRow({ incident, services }: { incident: Incident; services: Ser
       <StatusIcon icon={critical ? "down" : "warning"} tone={critical ? "critical" : "warning"} />
       <div className="min-w-0 flex-1 break-words">
         <p className="font-medium">
-          {service ? `${service.name}: ` : ""}
+          {service ? `${service.title}: ` : ""}
           {incident.title}
         </p>
         {incident.details && <p className="text-ink-2">{incident.details}</p>}
@@ -120,35 +121,52 @@ function FirstServer() {
   );
 }
 
+/** The key is only fetched on request: it is not left on screen for nothing. */
 function Instructions() {
-  const scheme = location.protocol === "https:" ? "wss" : "ws";
-  if (REPO) {
-    return (
-      <>
-        <p>
-          Run this command on the machine to monitor. It will ask for the{" "}
-          <code>agent_token</code> value from <code>/etc/vigie/hub.toml</code> on the hub, then the
-          server will appear here on its own.
-        </p>
-        <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 text-sm">
-          {`curl -fsSL https://github.com/${REPO}/releases/latest/download/install.sh | sudo sh -s -- agent --hub ${scheme}://${location.host}`}
-        </pre>
-      </>
-    );
-  }
+  const [token, setToken] = useState<string>();
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string }>();
+  const hub = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
+  const text = (key: string) =>
+    REPO
+      ? `curl -fsSL https://github.com/${REPO}/releases/latest/download/install.sh | sudo env VIGIE_TOKEN=${quote(key)} sh -s -- agent --hub ${hub}`
+      : `[agent]\nserver_name = "my-server"\nhub_url = "${hub}/ws/agent"\ntoken = ${JSON.stringify(key)}`;
+
+  const copy = async () => {
+    try {
+      const { token } = await api<{ token: string }>("GET", "/api/admin/agent-token");
+      setToken(token);
+      // Refused without HTTPS or without permission: the text can still be selected.
+      const copied = await navigator.clipboard.writeText(text(token)).then(
+        () => true,
+        () => false,
+      );
+      setFeedback({ ok: true, text: copied ? "Copied." : "Select the text above to copy it." });
+    } catch (e) {
+      setFeedback({ ok: false, text: errorMessage(e) });
+    }
+  };
   return (
     <>
       <p>
-        On the machine to monitor, create <code>/etc/vigie/agent.toml</code> with the hub's{" "}
-        <code>agent_token</code> value, then run <code>vigie agent</code>. The server will appear
-        here on its own.
+        {REPO ? (
+          "Run this command on the machine to monitor."
+        ) : (
+          <>
+            On the machine to monitor, create <code>/etc/vigie/agent.toml</code>, then run <code>vigie agent</code>.
+          </>
+        )}{" "}
+        The server will appear here on its own.
       </p>
-      <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 text-sm">
-        {`[agent]
-server_name = "my-server"
-hub_url = "${scheme}://${location.host}/ws/agent"
-token = "..."`}
-      </pre>
+      <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 text-sm">{text(token ?? "…")}</pre>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="primary" onClick={() => void copy()}>
+          Show the key and copy
+        </Button>
+        {feedback && <Notice tone={feedback.ok ? "good" : "critical"}>{feedback.text}</Notice>}
+      </div>
+      <p className="text-sm text-ink-2">The text contains the secret key of the agents: do not share it.</p>
     </>
   );
 }
+
+const quote = (value: string) => (/^[\w.-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);

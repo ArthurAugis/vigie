@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { encode } from "uqr";
-import { api, errorMessage, type Overview } from "../api";
-import { Button, Field, inputClass, Notice } from "../ui";
+import { api, errorMessage, type HubSettings, type Overview, type User } from "../api";
+import { Button, ConfirmButton, Field, inputClass, Notice } from "../ui";
 
 interface Props {
   overview: Overview;
@@ -34,13 +34,18 @@ function useRequest(reload: Props["reload"]) {
 }
 
 export function Settings({ overview, reload }: Props) {
+  const me = overview.users.find((user) => user.id === overview.user_id);
+  if (!me) return null;
   return (
     <>
       <h1 className="text-lg">Settings</h1>
       <div className="divide-y divide-line rounded-lg border border-line bg-surface">
+        <Account me={me} reload={reload} />
+        <TwoFactor enabled={me.totp_enabled} username={me.username} reload={reload} />
+        <Users users={overview.users} me={me} reload={reload} />
         <Maintenance message={overview.maintenance ?? ""} reload={reload} />
-        <Alerts enabled={overview.alerts_enabled} reload={reload} />
-        <TwoFactor enabled={overview.totp_enabled} reload={reload} />
+        <Discord enabled={overview.settings.webhook_set} reload={reload} />
+        <Thresholds settings={overview.settings} reload={reload} />
       </div>
     </>
   );
@@ -55,6 +60,141 @@ function Section({ title, description, children }: { title: string; description:
       </div>
       <div className="space-y-3">{children}</div>
     </section>
+  );
+}
+
+function Password({ label, hint, value, onChange, isNew }: {
+  label: string;
+  hint?: string;
+  value: string;
+  onChange: (value: string) => void;
+  isNew?: "optional" | "required";
+}) {
+  return (
+    <Field label={label} hint={hint}>
+      <input
+        className={inputClass}
+        type="password"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        minLength={isNew && 12}
+        required={isNew !== "optional"}
+        autoComplete={isNew ? "new-password" : "current-password"}
+      />
+    </Field>
+  );
+}
+
+function Username({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <Field label="Username">
+      <input
+        className={inputClass}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        maxLength={64}
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        required
+      />
+    </Field>
+  );
+}
+
+function Account({ me, reload }: { me: User; reload: Props["reload"] }) {
+  const [username, setUsername] = useState(me.username);
+  const [password, setPassword] = useState("");
+  const [current, setCurrent] = useState("");
+  const { busy, notice, run } = useRequest(reload);
+  const changed = username.trim() !== me.username || password !== "";
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = { username, new_password: password || null, current_password: current };
+    if (await run(() => api("PUT", "/api/admin/account", body), "Account updated.")) setPassword("");
+    setCurrent("");
+  };
+  return (
+    <Section title="Your account" description="A new password logs you out of your other devices.">
+      <form onSubmit={submit} className="space-y-3">
+        <Username value={username} onChange={setUsername} />
+        <Password
+          label="New password"
+          hint="At least 12 characters. Leave empty to keep the current one."
+          value={password}
+          onChange={setPassword}
+          isNew="optional"
+        />
+        {changed && <Password label="Current password" value={current} onChange={setCurrent} />}
+        <Button type="submit" variant="primary" busy={busy} disabled={!changed}>
+          Save
+        </Button>
+        {notice}
+      </form>
+    </Section>
+  );
+}
+
+function Users({ users, me, reload }: { users: User[]; me: User; reload: Props["reload"] }) {
+  const [adding, setAdding] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [current, setCurrent] = useState("");
+  const { busy, notice, run } = useRequest(reload);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = { username, password, current_password: current };
+    if (await run(() => api("POST", "/api/admin/users", body), "User created.")) {
+      setAdding(false);
+      setUsername("");
+      setPassword("");
+    }
+    setCurrent("");
+  };
+  return (
+    <Section
+      title="Users"
+      description="Every user has full access: they can stop services, change settings and manage users."
+    >
+      <ul className="divide-y divide-line">
+        {users.map((user) => (
+          <li key={user.id} className="flex min-h-12 items-center justify-between gap-4 py-2 text-sm">
+            <div className="min-w-0">
+              <p className="truncate font-medium">{user.username}</p>
+              <p className="text-ink-2">{user.totp_enabled ? "2FA enabled" : "No 2FA"}</p>
+            </div>
+            {user.id === me.id ? (
+              <span className="text-ink-2">You</span>
+            ) : (
+              <ConfirmButton
+                label="Delete"
+                confirm="Confirm deletion"
+                disabled={busy}
+                onConfirm={() => void run(() => api("DELETE", `/api/admin/users/${user.id}`), "User deleted.")}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {adding ? (
+        <form onSubmit={submit} className="space-y-3 border-t border-line pt-4">
+          <Username value={username} onChange={setUsername} />
+          <Password label="Password" hint="At least 12 characters." value={password} onChange={setPassword} isNew="required" />
+          <Password label="Your own password" value={current} onChange={setCurrent} />
+          <div className="flex gap-2">
+            <Button type="submit" variant="primary" busy={busy}>
+              Create user
+            </Button>
+            <Button onClick={() => setAdding(false)}>Cancel</Button>
+          </div>
+        </form>
+      ) : (
+        <Button onClick={() => setAdding(true)}>Add a user</Button>
+      )}
+      {notice}
+    </Section>
   );
 }
 
@@ -96,34 +236,117 @@ function Maintenance({ message, reload }: { message: string; reload: Props["relo
   );
 }
 
-function Alerts({ enabled, reload }: { enabled: boolean; reload: Props["reload"] }) {
+function Discord({ enabled, reload }: { enabled: boolean; reload: Props["reload"] }) {
+  const [webhook, setWebhook] = useState("");
   const { busy, notice, run } = useRequest(reload);
+  const save = async (url: string, success: string) => {
+    if (await run(() => api("PUT", "/api/admin/settings", { discord_webhook: url }), success)) setWebhook("");
+  };
   return (
     <Section
       title="Discord alerts"
-      description={
-        <>
-          The webhook and thresholds are set under <code>[alerts]</code> in <code>hub.toml</code>.
-        </>
-      }
+      description="In Discord: channel settings, Integrations, Webhooks, New webhook, then Copy webhook URL."
     >
       {enabled ? (
-        <>
-          <Button busy={busy} onClick={() => run(() => api("POST", "/api/admin/alerts/test"), "Message sent: check the channel.")}>
-            {busy ? "Sending…" : "Send a test message"}
-          </Button>
-          {notice}
-        </>
+        <p className="text-sm">A webhook is configured. Its address stays on the hub.</p>
       ) : (
-        <Notice tone="warning">
-          No webhook configured. Incidents are recorded, but nobody is notified.
-        </Notice>
+        <Notice tone="warning">No webhook yet. Incidents are recorded, but nobody is notified.</Notice>
       )}
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(webhook, "Webhook saved. Send a test message to check it.");
+        }}
+      >
+        <Field label={enabled ? "Replace the webhook" : "Webhook URL"}>
+          <input
+            className={inputClass}
+            type="url"
+            value={webhook}
+            onChange={(e) => setWebhook(e.target.value)}
+            placeholder="https://discord.com/api/webhooks/…"
+            autoComplete="off"
+            required
+          />
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" variant="primary" busy={busy} disabled={!webhook.trim()}>
+            Save
+          </Button>
+          {enabled && (
+            <>
+              <Button
+                busy={busy}
+                onClick={() => run(() => api("POST", "/api/admin/alerts/test"), "Message sent: check the channel.")}
+              >
+                Send a test message
+              </Button>
+              <ConfirmButton
+                label="Remove"
+                confirm="Confirm removal"
+                disabled={busy}
+                onConfirm={() => void save("", "Webhook removed.")}
+              />
+            </>
+          )}
+        </div>
+      </form>
+      {notice}
     </Section>
   );
 }
 
-function TwoFactor({ enabled, reload }: { enabled: boolean; reload: Props["reload"] }) {
+const LIMITS = [
+  ["cpu_percent", "CPU alert (%)", 1, 100],
+  ["ram_percent", "RAM alert (%)", 1, 100],
+  ["disk_percent", "Disk alert (%)", 1, 100],
+  ["grace_sec", "Delay before alert (s)", 0, 3600],
+  ["retention_days", "History kept (days)", 1, 365],
+] as const;
+
+function Thresholds({ settings, reload }: { settings: HubSettings; reload: Props["reload"] }) {
+  const [draft, setDraft] = useState(() => Object.fromEntries(LIMITS.map(([key]) => [key, String(settings[key])])));
+  const { busy, notice, run } = useRequest(reload);
+  const values = Object.fromEntries(LIMITS.map(([key]) => [key, Number(draft[key])]));
+  const changed = LIMITS.some(([key]) => values[key] !== settings[key]);
+  return (
+    <Section
+      title="Thresholds and history"
+      description="A problem must last for the whole delay before it alerts. Shortening the history permanently deletes older measurements within the hour."
+    >
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(() => api("PUT", "/api/admin/settings", values), "Settings saved.");
+        }}
+      >
+        <div className="grid grid-cols-2 gap-3">
+          {LIMITS.map(([key, label, min, max]) => (
+            <Field key={key} label={label}>
+              <input
+                className={inputClass}
+                type="number"
+                min={min}
+                max={max}
+                value={draft[key]}
+                onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                required
+              />
+            </Field>
+          ))}
+        </div>
+        <Button type="submit" variant="primary" busy={busy} disabled={!changed}>
+          Save
+        </Button>
+        {notice}
+      </form>
+    </Section>
+  );
+}
+
+function TwoFactor({ enabled, username, reload }: { enabled: boolean; username: string; reload: Props["reload"] }) {
   const [setup, setSetup] = useState<{ secret: string; uri: string }>();
   const [code, setCode] = useState("");
   const { busy, notice, run } = useRequest(reload);
@@ -143,7 +366,7 @@ function TwoFactor({ enabled, reload }: { enabled: boolean; reload: Props["reloa
       description={
         <>
           Asks for a code from your phone at every login. If you lose it, run{" "}
-          <code>vigie disable-2fa</code> on the hub server.
+          <code>vigie disable-2fa {username}</code> on the hub server.
         </>
       }
     >

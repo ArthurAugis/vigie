@@ -18,7 +18,7 @@ use vigie_common::{
     protocol::{ManagedService, ServiceStatus},
 };
 
-use crate::{Event, Hub, Telemetry, unix_now};
+use crate::{Event, Hub, Telemetry, lock, unix_now};
 
 const TICK: Duration = Duration::from_secs(3);
 /// After a hub restart, agents take up to 75 s to come back.
@@ -163,27 +163,23 @@ impl Engine {
         let nodes: Vec<String> = sqlx::query_scalar("SELECT id FROM nodes")
             .fetch_all(&hub.db)
             .await?;
-        let services: Vec<ServiceRow> =
-            sqlx::query_as("SELECT id, node_id, name, status, is_public FROM monitored_services")
-                .fetch_all(&hub.db)
-                .await?;
+        let services: Vec<ServiceRow> = sqlx::query_as(
+            "SELECT id, node_id, coalesce(public_label, name) AS name, status, is_public
+                 FROM monitored_services",
+        )
+        .fetch_all(&hub.db)
+        .await?;
         let live: HashMap<String, Option<Telemetry>> = hub
             .live()
             .iter()
             .map(|(id, node)| (id.clone(), node.latest.clone()))
             .collect();
 
+        let config = lock(&hub.settings).alerts.clone();
         let mut observations = Vec::new();
         for node in &nodes {
             let rows = services.iter().filter(|row| row.node_id == *node);
-            self.observe(
-                node,
-                live.get(node),
-                rows,
-                &hub.config.alerts,
-                now,
-                &mut observations,
-            );
+            self.observe(node, live.get(node), rows, &config, now, &mut observations);
         }
         // Deleted servers and purged services, incidents included.
         let service_ids: HashSet<&str> = services.iter().map(|row| row.id.as_str()).collect();
@@ -195,9 +191,8 @@ impl Engine {
         self.seen_running
             .retain(|id| service_ids.contains(id.as_str()));
 
-        let grace = i64::from(hub.config.alerts.grace_sec);
         for observation in observations {
-            self.apply(hub, observation, now, grace).await?;
+            self.apply(hub, observation, now, &config).await?;
         }
         Ok(())
     }
@@ -318,8 +313,10 @@ impl Engine {
         hub: &Hub,
         observation: Observation,
         now: i64,
-        grace: i64,
+        config: &AlertsConfig,
     ) -> sqlx::Result<()> {
+        let grace = i64::from(config.grace_sec);
+        let webhook = config.discord_webhook.as_ref();
         let Observation {
             key,
             service_id,
@@ -357,16 +354,19 @@ impl Engine {
                     title: problem.title,
                     resolved: false,
                 });
-                hub.notifier.send(Notification {
-                    title: format!("{subject}: {}", problem.title),
-                    text: problem.details,
-                    color: if problem.severity == "critical" {
-                        RED
-                    } else {
-                        ORANGE
+                hub.notifier.send(
+                    webhook,
+                    Notification {
+                        title: format!("{subject}: {}", problem.title),
+                        text: problem.details,
+                        color: if problem.severity == "critical" {
+                            RED
+                        } else {
+                            ORANGE
+                        },
+                        at: entry.since,
                     },
-                    at: entry.since,
-                });
+                );
             }
             (Step::Resolve { at }, _) => {
                 if let Some((id, title)) = &entry.incident {
@@ -381,12 +381,15 @@ impl Engine {
                         title,
                         resolved: true,
                     });
-                    hub.notifier.send(Notification {
-                        title: format!("{subject}: recovered"),
-                        text: format!("{title}, lasted {}.", duration(at - entry.since)),
-                        color: GREEN,
-                        at,
-                    });
+                    hub.notifier.send(
+                        webhook,
+                        Notification {
+                            title: format!("{subject}: recovered"),
+                            text: format!("{title}, lasted {}.", duration(at - entry.since)),
+                            color: GREEN,
+                            at,
+                        },
+                    );
                 }
                 self.entries.remove(&key);
             }
@@ -471,90 +474,73 @@ struct Notification {
     at: i64,
 }
 
-/// Delivery to the Discord webhook, in its own task.
+/// Delivery to Discord, in its own task. The webhook can change at any time.
 pub struct Notifier {
-    queue: Option<mpsc::Sender<Notification>>,
-    webhook: Option<Webhook>,
-}
-
-#[derive(Clone)]
-struct Webhook {
-    url: Url,
+    queue: mpsc::Sender<(Url, Notification)>,
     tls: Arc<rustls::ClientConfig>,
 }
 
 impl Notifier {
-    pub fn start(url: Option<Url>) -> Result<Self> {
-        let Some(url) = url else {
-            info!("no Discord webhook: incidents are only recorded");
-            return Ok(Self {
-                queue: None,
-                webhook: None,
-            });
-        };
-        let webhook = Webhook {
-            url,
-            tls: http::tls_config()?,
-        };
-        let (queue, mut pending) = mpsc::channel::<Notification>(100);
-        let sender = webhook.clone();
+    pub fn start() -> Result<Self> {
+        let tls = http::tls_config()?;
+        let (queue, mut pending) = mpsc::channel::<(Url, Notification)>(100);
+        let sender = tls.clone();
         tokio::spawn(async move {
-            while let Some(notification) = pending.recv().await {
-                sender.deliver(&notification).await;
+            while let Some((webhook, notification)) = pending.recv().await {
+                deliver(&webhook, &sender, &notification).await;
             }
         });
-        Ok(Self {
-            queue: Some(queue),
-            webhook: Some(webhook),
-        })
+        Ok(Self { queue, tls })
     }
 
-    fn send(&self, notification: Notification) {
-        if let Some(queue) = &self.queue
-            && queue.try_send(notification).is_err()
+    /// Without a webhook, incidents are only recorded.
+    fn send(&self, webhook: Option<&Url>, notification: Notification) {
+        if let Some(webhook) = webhook
+            && self
+                .queue
+                .try_send((webhook.clone(), notification))
+                .is_err()
         {
             error!("notification dropped: queue full");
         }
     }
 
-    pub async fn test(&self) -> Result<()> {
-        let webhook = self
-            .webhook
-            .as_ref()
-            .context("no Discord webhook configured")?;
+    pub async fn test(&self, webhook: Option<&Url>) -> Result<()> {
+        let webhook = webhook.context("no Discord webhook configured")?;
         let notification = Notification {
             title: "Vigie: test message".to_owned(),
             text: "Alerts will arrive in this channel.".to_owned(),
             color: GREEN,
             at: unix_now(),
         };
-        webhook.post(&notification).await
+        post(webhook, &self.tls, &notification).await
     }
 }
 
-impl Webhook {
-    async fn deliver(&self, notification: &Notification) {
-        for delay in RETRY_DELAYS.map(Some).into_iter().chain([None]) {
-            // The URL is a secret: it never appears in any message.
-            let Err(e) = self.post(notification).await else {
-                return;
-            };
-            match delay {
-                Some(delay) => {
-                    warn!("Discord: {e:#}, retrying in {delay} s");
-                    tokio::time::sleep(Duration::from_secs(delay)).await;
-                }
-                None => error!("Discord: {e:#}, notification dropped"),
+async fn deliver(webhook: &Url, tls: &Arc<rustls::ClientConfig>, notification: &Notification) {
+    for delay in RETRY_DELAYS.map(Some).into_iter().chain([None]) {
+        // The URL is a secret: it never appears in any message.
+        let Err(e) = post(webhook, tls, notification).await else {
+            return;
+        };
+        match delay {
+            Some(delay) => {
+                warn!("Discord: {e:#}, retrying in {delay} s");
+                tokio::time::sleep(Duration::from_secs(delay)).await;
             }
+            None => error!("Discord: {e:#}, notification dropped"),
         }
     }
+}
 
-    async fn post(&self, notification: &Notification) -> Result<()> {
-        let status =
-            http::post_json(&self.url, &self.tls, &payload(notification).to_string()).await?;
-        ensure!((200..300).contains(&status), "status {status}");
-        Ok(())
-    }
+async fn post(
+    webhook: &Url,
+    tls: &Arc<rustls::ClientConfig>,
+    notification: &Notification,
+) -> Result<()> {
+    let status = http::post_json(webhook, tls, &payload(notification).to_string()).await?;
+    ensure!((200..300).contains(&status), "status {status}");
+    Ok(())
 }
 
 fn payload(notification: &Notification) -> Value {

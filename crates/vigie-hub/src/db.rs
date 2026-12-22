@@ -26,13 +26,15 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
         .await
         .with_context(|| format!("opening {}", path.display()))?;
     sqlx::migrate!("../../migrations")
+        // The installer goes back to the previous version if an update does not start.
+        .set_ignore_missing(true)
         .run(&db)
         .await
         .context("migrations")?;
     Ok(db)
 }
 
-/// The database contains the 2FA key: readable by its owner only. SQLite reuses these
+/// The database contains the 2FA keys: readable by its owner only. SQLite reuses these
 /// permissions for its `-wal` and `-shm` files.
 fn create_private(path: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();

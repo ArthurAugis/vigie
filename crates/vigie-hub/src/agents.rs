@@ -1,7 +1,7 @@
 //! Agent connections: `/ws/agent`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -20,13 +20,13 @@ use tokio::{sync::mpsc, time::timeout};
 use tracing::{error, info, warn};
 use vigie_common::{
     config::is_valid_node_id,
-    protocol::{AgentMessage, ErrorLog, ServiceStatus},
+    protocol::{AgentMessage, ErrorLog, HubCommand, ServiceStatus, Website},
 };
 
 use crate::{
     Event, Hub, LiveNode, MAX_RECENT_ERRORS, NodeError, Telemetry,
     db::{self, ServiceRow},
-    lock, unix_now,
+    lock, unix_now, websites,
 };
 
 const MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
@@ -78,6 +78,7 @@ async fn handle(hub: &Hub, mut socket: WebSocket) -> Result<()> {
     let (commands, mut commands_rx) = mpsc::channel(16);
     let live = LiveNode {
         connection,
+        agent_version: agent_version.clone(),
         commands,
         status: "online",
         latest: None,
@@ -93,10 +94,24 @@ async fn handle(hub: &Hub, mut socket: WebSocket) -> Result<()> {
     });
 
     let mut session = Session::new(hub, &node_id, connection).await?;
+    // Read after the node went live: a website added in the meantime arrives as a command.
+    let websites = websites::list(&hub.db, &node_id).await?;
+    session.websites = names(&websites);
+    let command = HubCommand::SetWebsites { websites };
+    timeout(
+        SEND_TIMEOUT,
+        socket.send(Message::text(serde_json::to_string(&command)?)),
+    )
+    .await
+    .context("send: timed out")??;
+
     let reason = loop {
         tokio::select! {
             command = commands_rx.recv() => {
                 let Some(command) = command else { break "replaced".to_owned() };
+                if let HubCommand::SetWebsites { websites } = &command {
+                    session.set_websites(names(websites));
+                }
                 let json = serde_json::to_string(&command)?;
                 match timeout(SEND_TIMEOUT, socket.send(Message::text(json))).await {
                     Ok(Ok(())) => {}
@@ -140,6 +155,8 @@ struct Session<'a> {
     connection: u64,
     /// Last status written to the database and last appearance, to write only changes.
     known: HashMap<String, (ServiceRow, Instant)>,
+    /// Names of the websites added in the panel.
+    websites: HashSet<String>,
     status: &'static str,
     node_written_at: Instant,
 }
@@ -156,9 +173,19 @@ impl<'a> Session<'a> {
                 .into_iter()
                 .map(|row| (row.id.clone(), (row, now)))
                 .collect(),
+            websites: HashSet::new(),
             status: "online",
             node_written_at: now,
         })
+    }
+
+    /// Forgets what is known about added and removed websites: the former must be written
+    /// again, the latter must not come back as stopped.
+    fn set_websites(&mut self, websites: HashSet<String>) {
+        for name in self.websites.symmetric_difference(&websites) {
+            self.known.remove(&format!("{}:http:{name}", self.node));
+        }
+        self.websites = websites;
     }
 
     async fn process(&mut self, message: AgentMessage) {
@@ -166,10 +193,12 @@ impl<'a> Session<'a> {
             AgentMessage::Telemetry {
                 system,
                 services,
-                http_results,
+                mut http_results,
                 recent_errors,
                 ..
             } => {
+                // Reading sent before the agent learned that a website was removed.
+                http_results.retain(|check| !check.managed || self.websites.contains(&check.name));
                 let telemetry = Telemetry {
                     timestamp: unix_now(),
                     system,
@@ -294,6 +323,10 @@ impl<'a> Session<'a> {
             error!("{}: database write: {e}", self.node);
         }
     }
+}
+
+fn names(websites: &[Website]) -> HashSet<String> {
+    websites.iter().map(|site| site.name.clone()).collect()
 }
 
 fn node_status(telemetry: &Telemetry) -> &'static str {

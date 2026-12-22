@@ -2,9 +2,10 @@ mod client;
 mod docker;
 mod pm2;
 mod probe;
+mod pterodactyl;
 mod system;
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, time::Duration};
 
 use anyhow::Result;
 use tokio::sync::{mpsc, watch};
@@ -17,7 +18,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let (system_tx, system_rx) = watch::channel(None);
     let (docker_tx, docker_rx) = watch::channel(Vec::new());
     let (pm2_tx, pm2_rx) = watch::channel(Vec::new());
-    let (http_tx, http_rx) = watch::channel(vec![None; config.http_checks.len()]);
+    let (names_tx, names_rx) = watch::channel(pterodactyl::Names::new());
     // Hub unreachable: the queue fills up, then new errors are dropped.
     let (errors_tx, errors_rx) = mpsc::channel(256);
 
@@ -26,9 +27,19 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     }));
 
     let discover = config.autodiscover.clone();
+    if discover.pterodactyl {
+        tokio::spawn(supervise("pterodactyl", move || {
+            pterodactyl::run(names_tx.clone())
+        }));
+    }
     if discover.docker || discover.pterodactyl {
         tokio::spawn(supervise("docker", move || {
-            docker::run(docker_tx.clone(), discover.clone(), interval)
+            docker::run(
+                docker_tx.clone(),
+                discover.clone(),
+                names_rx.clone(),
+                interval,
+            )
         }));
     }
 
@@ -38,19 +49,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }));
     }
 
-    let http_tx = Arc::new(http_tx);
     let tls = vigie_common::http::tls_config()?;
-    for (index, check) in config.http_checks.iter().cloned().enumerate() {
-        let (http_tx, tls) = (http_tx.clone(), tls.clone());
-        tokio::spawn(supervise("probe", move || {
-            probe::run(http_tx.clone(), index, check.clone(), tls.clone())
-        }));
-    }
-
     let sources = client::Sources {
         system: system_rx,
         services: [docker_rx, pm2_rx],
-        http: http_rx,
+        checks: probe::start(config.http_checks.clone(), &tls, false),
+        websites: None,
+        tls,
         errors: errors_rx,
     };
     client::run(&config, sources).await

@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 // No `Debug`: the token must never end up in a log.
@@ -54,8 +54,9 @@ pub struct HttpCheck {
     /// `http://`, `https://` or `tcp://host:port`.
     pub url: Url,
     /// Redirects are not followed: expect 301 if the site redirects.
+    /// `None`, for websites added on the hub: anything but an error.
     #[serde(default = "default_expected_status")]
-    pub expected_status: u16,
+    pub expected_status: Option<u16>,
     #[serde(default = "default_check_interval")]
     pub interval_sec: u64,
 }
@@ -64,11 +65,11 @@ fn default_collect_interval() -> u64 {
     2
 }
 
-fn default_expected_status() -> u16 {
-    200
+fn default_expected_status() -> Option<u16> {
+    Some(200)
 }
 
-fn default_check_interval() -> u64 {
+pub fn default_check_interval() -> u64 {
     30
 }
 
@@ -116,6 +117,7 @@ pub struct HubConfig {
     pub database: PathBuf,
     /// Key shared by all agents.
     pub agent_token: String,
+    /// First account, created with the database. Accounts are then managed in the panel.
     pub admin_user: String,
     /// Produced by `vigie hash-password`.
     pub admin_password_hash: String,
@@ -126,7 +128,7 @@ pub struct HubConfig {
     pub alerts: AlertsConfig,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AlertsConfig {
     /// Secret: anyone who knows it can post to the channel.
@@ -151,6 +153,36 @@ impl Default for AlertsConfig {
     }
 }
 
+impl AlertsConfig {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(webhook) = &self.discord_webhook {
+            ensure!(
+                webhook.scheme() == "https" || webhook.host_str() == Some("127.0.0.1"),
+                "discord_webhook must use https://"
+            );
+        }
+        for (name, percent) in [
+            ("cpu_percent", self.cpu_percent),
+            ("ram_percent", self.ram_percent),
+            ("disk_percent", self.disk_percent),
+        ] {
+            ensure!(
+                (1.0..=100.0).contains(&percent),
+                "{name} must be between 1 and 100"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn check_retention(days: u32) -> Result<()> {
+    ensure!(
+        (1..=365).contains(&days),
+        "retention_days must be between 1 and 365"
+    );
+    Ok(())
+}
+
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8080))
 }
@@ -171,22 +203,7 @@ impl HubConfig {
     pub fn parse(raw: &str) -> Result<Self> {
         let HubFile { hub, alerts } = from_toml(raw)?;
         let config = Self { alerts, ..hub };
-        if let Some(webhook) = &config.alerts.discord_webhook {
-            ensure!(
-                webhook.scheme() == "https" || webhook.host_str() == Some("127.0.0.1"),
-                "discord_webhook must use https://"
-            );
-        }
-        for (name, percent) in [
-            ("cpu_percent", config.alerts.cpu_percent),
-            ("ram_percent", config.alerts.ram_percent),
-            ("disk_percent", config.alerts.disk_percent),
-        ] {
-            ensure!(
-                (1.0..=100.0).contains(&percent),
-                "{name} must be between 1 and 100"
-            );
-        }
+        config.alerts.validate()?;
         ensure!(
             config.agent_token.len() >= 16,
             "agent_token: at least 16 characters"
@@ -196,10 +213,7 @@ impl HubConfig {
             config.admin_password_hash.starts_with("$argon2id$"),
             "admin_password_hash: use `vigie hash-password`"
         );
-        ensure!(
-            (1..=365).contains(&config.retention_days),
-            "retention_days must be between 1 and 365"
-        );
+        check_retention(config.retention_days)?;
         Ok(config)
     }
 }
@@ -249,7 +263,7 @@ impl AgentConfig {
     }
 }
 
-fn check_url(url: &Url) -> Result<()> {
+pub fn check_url(url: &Url) -> Result<()> {
     ensure!(url.has_host(), "url without a host");
     // The URL is sent to the hub and displayed.
     ensure!(

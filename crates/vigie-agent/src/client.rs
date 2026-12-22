@@ -1,7 +1,11 @@
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
+use rustls::ClientConfig;
 use tokio::{
     sync::{mpsc, watch},
     time::timeout,
@@ -15,13 +19,16 @@ use tokio_tungstenite::{
     },
 };
 use tracing::{info, warn};
+use url::Url;
 use vigie_common::{
-    config::AgentConfig,
+    config::{AgentConfig, HttpCheck, check_url, default_check_interval},
     protocol::{
-        AgentMessage, AllowedAction, ErrorLog, HttpResult, HubCommand, ManagedService, ServiceKind,
-        SystemMetrics,
+        AgentMessage, AllowedAction, ErrorLog, HubCommand, ManagedService, ServiceKind,
+        SystemMetrics, Website,
     },
 };
+
+use crate::probe::{self, Probes};
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
@@ -36,7 +43,11 @@ type Services = [watch::Receiver<Vec<ManagedService>>; 2];
 pub struct Sources {
     pub system: watch::Receiver<Option<SystemMetrics>>,
     pub services: Services,
-    pub http: watch::Receiver<Vec<Option<HttpResult>>>,
+    /// Declared in `agent.toml`.
+    pub checks: Probes,
+    /// Received from the hub. Kept while it is unreachable.
+    pub websites: Option<(Vec<Website>, Probes)>,
+    pub tls: Arc<ClientConfig>,
     pub errors: mpsc::Receiver<ErrorLog>,
 }
 
@@ -136,6 +147,7 @@ impl Session<'_> {
                             Ok(HubCommand::ExecuteAction { request_id, target_kind, target_id, action }) => {
                                 self.spawn_action(request_id, target_kind, target_id, action);
                             }
+                            Ok(HubCommand::SetWebsites { websites }) => self.set_websites(websites),
                             Err(e) => warn!("command ignored: {e}"),
                         },
                         Message::Close(_) => bail!("connection closed by the hub"),
@@ -161,9 +173,39 @@ impl Session<'_> {
                 .iter()
                 .flat_map(|rx| rx.borrow().clone())
                 .collect(),
-            http_results: sources.http.borrow().iter().flatten().cloned().collect(),
+            http_results: std::iter::once(&sources.checks)
+                .chain(sources.websites.as_ref().map(|(_, probes)| probes))
+                .flat_map(|probes| probes.results.borrow().clone())
+                .flatten()
+                .collect(),
             recent_errors,
         })
+    }
+
+    fn set_websites(&mut self, websites: Vec<Website>) {
+        let sources = &mut self.sources;
+        // Same list after a reconnection: the probes keep their results.
+        if matches!(&sources.websites, Some((current, _)) if *current == websites) {
+            return;
+        }
+        let declared = &self.config.http_checks;
+        let checks = websites
+            .iter()
+            .filter(|site| !declared.iter().any(|check| check.name == site.name))
+            .filter_map(|site| {
+                let url = Url::parse(&site.url).ok()?;
+                check_url(&url).ok()?;
+                Some(HttpCheck {
+                    name: site.name.clone(),
+                    url,
+                    expected_status: None,
+                    interval_sec: default_check_interval(),
+                })
+            })
+            .collect();
+        info!("{} websites received from the hub", websites.len());
+        let probes = probe::start(checks, &sources.tls, true);
+        sources.websites = Some((websites, probes));
     }
 
     /// In its own task: a restart takes several seconds.

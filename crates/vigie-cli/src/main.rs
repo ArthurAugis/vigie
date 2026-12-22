@@ -10,7 +10,8 @@ const USAGE: &str = "Usage:
   vigie hub   [--config /etc/vigie/hub.toml]
   vigie agent [--config /etc/vigie/agent.toml]
   vigie hash-password
-  vigie disable-2fa [--config /etc/vigie/hub.toml]";
+  vigie set-password [USERNAME] [--config /etc/vigie/hub.toml]
+  vigie disable-2fa [USERNAME] [--config /etc/vigie/hub.toml]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,8 +22,8 @@ fn main() -> Result<()> {
         ["agent"] => agent("/etc/vigie/agent.toml"),
         ["agent", "--config", path] => agent(path),
         ["hash-password"] => hash_password(),
-        ["disable-2fa"] => disable_2fa("/etc/vigie/hub.toml"),
-        ["disable-2fa", "--config", path] => disable_2fa(path),
+        ["set-password", rest @ ..] => account_command(rest, set_password),
+        ["disable-2fa", rest @ ..] => account_command(rest, disable_2fa),
         ["--version"] => {
             println!("vigie {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -43,9 +44,27 @@ fn agent(path: &str) -> Result<()> {
     runtime()?.block_on(vigie_agent::run(config))
 }
 
-fn disable_2fa(path: &str) -> Result<()> {
-    let config = HubConfig::load(Path::new(path))?;
-    let message = if runtime()?.block_on(vigie_hub::disable_totp(&config))? {
+/// `[USERNAME] [--config PATH]`; the username is optional if there is only one account.
+fn account_command(args: &[&str], run: fn(&HubConfig, Option<&str>) -> Result<()>) -> Result<()> {
+    let (username, path) = match args {
+        [] => (None, "/etc/vigie/hub.toml"),
+        ["--config", path] => (None, *path),
+        [username] if !username.starts_with('-') => (Some(*username), "/etc/vigie/hub.toml"),
+        [username, "--config", path] => (Some(*username), *path),
+        _ => bail!("{USAGE}"),
+    };
+    run(&HubConfig::load(Path::new(path))?, username)
+}
+
+fn set_password(config: &HubConfig, username: Option<&str>) -> Result<()> {
+    let password = read_password()?;
+    let username = runtime()?.block_on(vigie_hub::set_password(config, username, &password))?;
+    println!("Password of '{username}' changed. Restart the hub to close open sessions.");
+    Ok(())
+}
+
+fn disable_2fa(config: &HubConfig, username: Option<&str>) -> Result<()> {
+    let message = if runtime()?.block_on(vigie_hub::disable_totp(config, username))? {
         "Two-factor authentication disabled."
     } else {
         "Two-factor authentication was not enabled."
@@ -67,8 +86,13 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-/// Hidden input in a terminal, otherwise the first line of standard input.
 fn hash_password() -> Result<()> {
+    println!("{}", vigie_hub::hash_password(&read_password()?)?);
+    Ok(())
+}
+
+/// Hidden input in a terminal, otherwise the first line of standard input.
+fn read_password() -> Result<String> {
     let password = if std::io::stdin().is_terminal() {
         let password = rpassword::prompt_password("Password: ")?;
         ensure!(
@@ -81,6 +105,5 @@ fn hash_password() -> Result<()> {
         std::io::stdin().lock().read_line(&mut line)?;
         line.trim_end_matches(['\r', '\n']).to_owned()
     };
-    println!("{}", vigie_hub::hash_password(&password)?);
-    Ok(())
+    Ok(password)
 }
